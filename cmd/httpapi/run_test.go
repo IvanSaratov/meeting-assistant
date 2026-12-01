@@ -22,6 +22,24 @@ func (l *testListener) Close() error {
 	return l.closeErr
 }
 
+func TestServeClosesListenerWhenAlreadyCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, closeErr := range []error{nil, errors.New("ошибка закрытия")} {
+		listener := &testListener{closed: make(chan struct{}), closeErr: closeErr}
+		listener.accept = func() error { return errors.New("начат приём после отмены") }
+		if err := serve(ctx, listener); !errors.Is(err, closeErr) {
+			t.Fatalf("возвращена ошибка %v, ожидалась %v", err, closeErr)
+		}
+		select {
+		case <-listener.closed:
+		default:
+			t.Fatal("serve вернулась до закрытия слушателя")
+		}
+	}
+}
+
 func TestServeStopsOnCancel(t *testing.T) {
 	for _, tc := range []struct {
 		name string
