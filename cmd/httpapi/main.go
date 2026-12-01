@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net"
@@ -30,12 +31,18 @@ func run(ctx context.Context, addr string) error {
 	if err != nil {
 		return err
 	}
+	slog.Info("HTTP server listening", "addr", listener.Addr().String())
+	return serve(ctx, listener)
+}
 
+func serve(ctx context.Context, listener net.Listener) error {
+	if ctx.Err() != nil {
+		return listener.Close()
+	}
 	server := &http.Server{
 		Handler:           newHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	slog.Info("HTTP server listening", "addr", listener.Addr().String())
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
@@ -46,6 +53,12 @@ func run(ctx context.Context, addr string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdownCtx)
+		shutdownErr := server.Shutdown(shutdownCtx)
+		// При ранней отмене слушатель закрывает сама Serve перед выходом.
+		err := <-serveErr
+		if errors.Is(err, http.ErrServerClosed) {
+			return shutdownErr
+		}
+		return errors.Join(shutdownErr, err)
 	}
 }
