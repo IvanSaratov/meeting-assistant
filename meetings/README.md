@@ -1,19 +1,36 @@
 # Библиотека встреч
 
-Этот Go-пакет будет предоставлять операции загрузки, поиска и чтения встреч с проверкой прав владельца.
+Пакет `meetings` позволяет приложению найти профиль пользователя или создать его при первом обращении. Приложение подтверждает личность и передаёт пару `Source` и `ExternalID`. Источник обозначает систему, которая выдала идентификатор. Например, если CLI и бот подтверждают пользователя через Telegram, оба передают `Source: "telegram"`.
 
-Приложения импортируют `meetings`. Файл `service.go` содержит публичные типы и методы, а в `internal/users/` находятся модель пользователя, контракт хранилища и правила регистрации. Тесты в `user_test.go` вызывают библиотеку через тот же публичный API, что и клиентские приложения.
+## Подключение к приложению
 
-## Работа с пользователями
-
-Приложение подтверждает личность пользователя и передаёт библиотеке источник и внешний ID. Источник обозначает систему, которая выдала идентификатор, например Telegram. Пара сравнивается точно, с учётом регистра и ведущих нулей.
+Сначала примените миграцию и откройте пул через `postgres.Open(ctx, dsn)`. Передайте пул сервису один раз при запуске приложения и закройте его при завершении. [Инструкция по подключению и миграциям](../README.md#подключение-к-postgresql)
 
 ```go
-service := meetings.NewService(store)
-user, err := service.GetOrCreateUser(ctx, meetings.Identity{
-	Source:     "telegram",
-	ExternalID: "42",
-})
+package client
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/postgres"
+)
+
+func newService(db *sql.DB) *meetings.Service {
+	return meetings.NewService(postgres.NewUserStore(db))
+}
+
+func telegramProfile(ctx context.Context, service *meetings.Service, verifiedID string) (meetings.User, error) {
+	return service.GetOrCreateUser(ctx, meetings.Identity{
+		Source:     "telegram",
+		ExternalID: verifiedID,
+	})
+}
 ```
 
-`store` реализует интерфейс `meetings.UserStore`. При повторных и одновременных обращениях с одной парой хранилище отвечает за возврат одного внутреннего `user.ID`. Пустой источник или внешний ID можно определить через `errors.Is(err, meetings.ErrInvalidIdentity)`. Ошибки хранилища сохраняют исходную причину.
+При повторном обращении с той же парой приложение получает прежние `User.ID` и `User.CreatedAt`. Регистр, пробелы и ведущие нули значимы. Например, `"0042"` и `"42"` обозначают разные внешние идентификаторы. Пустое или целиком пробельное поле даёт ошибку, которую можно проверить через `errors.Is(err, meetings.ErrInvalidIdentity)`. Контекст вызова передаётся хранилищу, а ошибки хранилища сохраняют исходную причину для `errors.Is`.
+
+## Своё хранилище
+
+Передайте свою реализацию `meetings.UserStore` в `meetings.NewService`. Интерфейс содержит один метод — `GetOrCreateUser(context.Context, meetings.Identity) (meetings.User, error)`. Хранилище отвечает за уникальность профиля по паре идентификаторов, в том числе при одновременных обращениях.

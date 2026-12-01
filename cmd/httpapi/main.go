@@ -30,12 +30,15 @@ func run(ctx context.Context, addr string) error {
 	if err != nil {
 		return err
 	}
+	slog.Info("HTTP server listening", "addr", listener.Addr().String())
+	return serve(ctx, listener)
+}
 
+func serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{
 		Handler:           newHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	slog.Info("HTTP server listening", "addr", listener.Addr().String())
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
