@@ -1,0 +1,6 @@
+.git
+docs
+infra
+**/.env
+**/.env.*
+coverage.out

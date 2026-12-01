@@ -1,0 +1,59 @@
+name: meeting-assistant
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: meetings
+      POSTGRES_USER: meetings
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-meetings}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "meetings", "-d", "meetings"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.2
+    command: ["up"]
+    environment:
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: host=postgres user=meetings dbname=meetings sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD:-meetings}
+    volumes:
+      - ../migrations:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  httpapi:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+      target: httpapi
+    command: ["-addr", ":8080"]
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  unit:
+    profiles: ["test"]
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+      target: unit
+    network_mode: none
+
+volumes:
+  postgres-data:
