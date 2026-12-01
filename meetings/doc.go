@@ -1,2 +1,2 @@
-// Package meetings is the application core of the meeting assistant.
+// Пакет meetings содержит общую логику работы со встречами и их владельцами.
 package meetings
