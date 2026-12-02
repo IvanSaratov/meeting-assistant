@@ -1,0 +1,83 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"io"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+)
+
+// RecordingRegistry хранит встречи и задачи обработки в PostgreSQL.
+type RecordingRegistry struct{ db *sql.DB }
+
+func NewRecordingRegistry(db *sql.DB) *RecordingRegistry { return &RecordingRegistry{db: db} }
+
+// Register одной транзакцией создаёт встречу и её задачу. Повтор возвращает прежний ID.
+func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRegistration) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("не задан пул соединений PostgreSQL")
+	}
+	// В уникальный индекс входят и набор данных, и полный ключ произвольной длины.
+	// Отпечаток имени имеет фиксированный размер и однозначно отделён от ключа.
+	ns := sha256.Sum256([]byte(r.Namespace))
+	hash := sha256.New()
+	hash.Write(ns[:])
+	io.WriteString(hash, r.DeliveryKey)
+	deliveryHash := hash.Sum(nil)
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	const insert = `INSERT INTO meetings (owner_id, namespace, delivery_hash, original_key, sha256, size_bytes, format)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (owner_id, delivery_hash) DO NOTHING RETURNING id`
+	var id int64
+	err = tx.QueryRowContext(ctx, insert, r.OwnerID, r.Namespace, deliveryHash, r.Key[:], r.SHA256[:], r.Size, r.Format).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// В READ COMMITTED новый запрос уже видит параллельно зафиксированную встречу.
+		var matches bool
+		const find = `SELECT id, original_key = $4 AND sha256 = $5 AND size_bytes = $6
+			FROM meetings WHERE owner_id = $1 AND namespace = $2 AND delivery_hash = $3`
+		err = tx.QueryRowContext(ctx, find, r.OwnerID, r.Namespace, deliveryHash, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
+		if err == nil && !matches {
+			return 0, meetings.ErrOriginalConflict
+		}
+	case err == nil:
+		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, 'created')", id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// Original возвращает ссылку на оригинал только владельцу и в активном наборе данных.
+func (s *RecordingRegistry) Original(ctx context.Context, namespace string, ownerID, meetingID int64) (meetings.OriginalKey, error) {
+	var key meetings.OriginalKey
+	if s == nil || s.db == nil {
+		return key, errors.New("не задан пул соединений PostgreSQL")
+	}
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1 AND owner_id = $2 AND namespace = $3`,
+		meetingID, ownerID, namespace).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return key, meetings.ErrOriginalNotFound
+	}
+	if err != nil {
+		return key, err
+	}
+	if len(raw) != len(key) {
+		return key, errors.New("некорректная длина ключа оригинала в PostgreSQL")
+	}
+	copy(key[:], raw)
+	return key, nil
+}

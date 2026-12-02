@@ -4,3 +4,4 @@ infra
 **/.env
 **/.env.*
 coverage.out
+meetings/internal/audio/testdata/

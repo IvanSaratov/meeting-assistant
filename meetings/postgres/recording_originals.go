@@ -1,0 +1,140 @@
+package postgres
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"io"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+)
+
+// OriginalStore публикует исходные байты в PostgreSQL порциями в одной транзакции.
+type OriginalStore struct{ db *sql.DB }
+
+func NewOriginalStore(db *sql.DB) *OriginalStore { return &OriginalStore{db: db} }
+
+func (s *OriginalStore) Put(ctx context.Context, key meetings.OriginalKey, src io.ReadSeeker, size int64, digest [32]byte) error {
+	if s == nil || s.db == nil {
+		return errors.New("не задан пул соединений PostgreSQL")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const claim = `INSERT INTO recording_originals (original_key, sha256, size_bytes) VALUES ($1, $2, $3)
+		ON CONFLICT (original_key) DO NOTHING`
+	res, err := tx.ExecContext(ctx, claim, key[:], digest[:], size)
+	if err != nil {
+		return err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted == 0 {
+		var matches bool
+		err := tx.QueryRowContext(ctx, `SELECT sha256 = $2 AND size_bytes = $3 FROM recording_originals WHERE original_key = $1`,
+			key[:], digest[:], size).Scan(&matches)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return meetings.ErrOriginalConflict
+		}
+		return tx.Commit()
+	}
+
+	const chunkSize = 256 << 10
+	input := bufio.NewReaderSize(src, chunkSize)
+	hash := sha256.New()
+	var written int64
+	for part := int64(0); ; part++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk, readErr := input.Peek(chunkSize)
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		if len(chunk) == 0 {
+			break
+		}
+		if int64(len(chunk)) > size-written {
+			return errors.New("размер оригинала превышает объявленный")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO recording_original_chunks (original_key, part, payload) VALUES ($1, $2, $3)`,
+			key[:], part, chunk)
+		if err != nil {
+			return err
+		}
+		hash.Write(chunk)
+		written += int64(len(chunk))
+		input.Discard(len(chunk))
+		if readErr == io.EOF {
+			break
+		}
+	}
+	if written != size || !bytes.Equal(hash.Sum(nil), digest[:]) {
+		return errors.New("размер или контрольная сумма оригинала изменились")
+	}
+	return tx.Commit()
+}
+
+func (s *OriginalStore) Open(ctx context.Context, key meetings.OriginalKey) (io.ReadCloser, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("не задан пул соединений PostgreSQL")
+	}
+	const query = `SELECT c.payload FROM recording_originals o
+		LEFT JOIN recording_original_chunks c ON c.original_key = o.original_key
+		WHERE o.original_key = $1 ORDER BY c.part`
+	rows, err := s.db.QueryContext(ctx, query, key[:])
+	if err != nil {
+		return nil, err
+	}
+	if !rows.Next() {
+		err := rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, meetings.ErrOriginalNotFound
+	}
+	reader := &chunkReader{rows: rows}
+	if err := rows.Scan(&reader.chunk); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	return reader, nil
+}
+
+type chunkReader struct {
+	rows  *sql.Rows
+	chunk []byte
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(r.chunk) == 0 {
+		if !r.rows.Next() {
+			if err := r.rows.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		if err := r.rows.Scan(&r.chunk); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, r.chunk)
+	r.chunk = r.chunk[n:]
+	return n, nil
+}
+
+func (r *chunkReader) Close() error { return r.rows.Close() }

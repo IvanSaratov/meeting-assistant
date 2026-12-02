@@ -1,0 +1,235 @@
+package meetings_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"os"
+	"testing"
+	"testing/iotest"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/disk"
+)
+
+func sampleWAV(size int) []byte {
+	b := make([]byte, size)
+	copy(b, "RIFF")
+	binary.LittleEndian.PutUint32(b[4:], uint32(size-8))
+	copy(b[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(b[16:], 16)
+	binary.LittleEndian.PutUint16(b[20:], 1)
+	binary.LittleEndian.PutUint16(b[22:], 1)
+	binary.LittleEndian.PutUint32(b[24:], 8000)
+	binary.LittleEndian.PutUint32(b[28:], 16000)
+	binary.LittleEndian.PutUint16(b[32:], 2)
+	binary.LittleEndian.PutUint16(b[34:], 16)
+	copy(b[36:], "data")
+	binary.LittleEndian.PutUint32(b[40:], uint32(size-44))
+	return b
+}
+
+// Имитирует потерю ответа на регистрацию до или после фиксации встречи.
+type registrationProbe struct {
+	calls                 int
+	failBefore, failAfter bool
+	registered            []meetings.RecordingRegistration
+}
+
+var lostReply = errors.New("потерян ответ базы")
+
+func (r *registrationProbe) Register(_ context.Context, in meetings.RecordingRegistration) (int64, error) {
+	r.calls++
+	if r.failBefore {
+		r.failBefore = false
+		return 0, lostReply
+	}
+	for i, entry := range r.registered {
+		if entry == in {
+			return int64(i + 1), nil
+		}
+	}
+	r.registered = append(r.registered, in)
+	if r.failAfter {
+		r.failAfter = false
+		return 0, lostReply
+	}
+	return int64(len(r.registered)), nil
+}
+
+func (r *registrationProbe) Original(_ context.Context, namespace string, ownerID, id int64) (meetings.OriginalKey, error) {
+	if id > 0 && id <= int64(len(r.registered)) {
+		entry := r.registered[id-1]
+		if entry.OwnerID == ownerID && entry.Namespace == namespace {
+			return entry.Key, nil
+		}
+	}
+	return meetings.OriginalKey{}, meetings.ErrOriginalNotFound
+}
+
+func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Service {
+	t.Helper()
+	users := userStoreFunc(func(ctx context.Context, identity meetings.Identity) (meetings.User, error) {
+		id := int64(11)
+		if identity.Source != "cli" {
+			id = 12
+		}
+		return meetings.User{ID: id, Identity: identity}, nil
+	})
+	service, err := meetings.NewRecordingService(users, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		label := "before commit"
+		if after {
+			label = "after commit"
+		}
+		t.Run(label, func(t *testing.T) {
+			ctx := context.Background()
+			originals, err := disk.NewOriginalStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := &registrationProbe{failBefore: !after, failAfter: after}
+			cfg := meetings.RecordingConfig{Namespace: "local", Originals: originals, Registry: registry}
+			first := recordingService(t, cfg)
+			owner := meetings.Identity{Source: "cli", ExternalID: "17"}
+			other := meetings.Identity{Source: "vk", ExternalID: "17"}
+			body := sampleWAV(46)
+			if _, err := first.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body)); !errors.Is(err, lostReply) {
+				t.Fatalf("потеря ответа: %v", err)
+			}
+			second := recordingService(t, cfg)
+			changed := bytes.Clone(body)
+			changed[44]++
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, meetings.ErrOriginalConflict) {
+				t.Fatalf("утерян оригинал после сбоя: %v", err)
+			}
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, meetings.ErrOriginalConflict) {
+				t.Fatalf("под существующим ключом передан другой формат: %v", err)
+			}
+			if registry.calls != 1 {
+				t.Fatal("конфликт дошёл до регистрации")
+			}
+			id, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body))
+			if err != nil || id != 1 || len(registry.registered) != 1 {
+				t.Fatalf("повтор: id=%d, %v", id, err)
+			}
+			file, err := second.OpenOriginal(ctx, owner, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(file)
+			file.Close()
+			if err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("изменились исходные байты: %v", err)
+			}
+			if _, err := second.OpenOriginal(ctx, other, id); !errors.Is(err, meetings.ErrOriginalNotFound) {
+				t.Fatalf("чужая встреча: %v", err)
+			}
+			otherID, err := second.AcceptRecording(ctx, other, "msg-1", bytes.NewReader(changed))
+			if err != nil || otherID == id {
+				t.Fatalf("другой владелец: %d, %v", otherID, err)
+			}
+			newID, err := second.AcceptRecording(ctx, owner, "msg-2", bytes.NewReader(body))
+			if err != nil || newID == id {
+				t.Fatalf("новое сообщение: %d, %v", newID, err)
+			}
+			cfg.Namespace = "fresh"
+			fresh := recordingService(t, cfg)
+			if _, err := fresh.OpenOriginal(ctx, owner, id); !errors.Is(err, meetings.ErrOriginalNotFound) {
+				t.Fatalf("прежний набор: %v", err)
+			}
+			newID, err = fresh.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed))
+			if err != nil || newID == id {
+				t.Fatalf("новый набор: %d, %v", newID, err)
+			}
+		})
+	}
+}
+
+func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
+	ctx := context.Background()
+	dir, temp := t.TempDir(), t.TempDir()
+	store, err := disk.NewOriginalStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &registrationProbe{}
+	service := recordingService(t, meetings.RecordingConfig{Namespace: "test", Originals: store, Registry: registry, TempDir: temp})
+	user := meetings.Identity{Source: "cli", ExternalID: "7"}
+	const limit = 5 << 20
+	exact := sampleWAV(limit)
+	broken := errors.New("обрыв загрузки")
+	for _, tc := range []struct {
+		body io.Reader
+		want error
+	}{
+		{bytes.NewReader(nil), meetings.ErrUnsupportedFormat},
+		{bytes.NewBufferString("document.txt"), meetings.ErrUnsupportedFormat},
+		{io.MultiReader(bytes.NewReader(exact), bytes.NewBufferString("x")), meetings.ErrRecordingTooLarge},
+		{io.MultiReader(bytes.NewReader(sampleWAV(46)), iotest.ErrReader(broken)), broken},
+	} {
+		if _, err := service.AcceptRecording(ctx, user, "key", tc.body); !errors.Is(err, tc.want) {
+			t.Fatalf("получили %v, ожидали %v", err, tc.want)
+		}
+	}
+	if registry.calls != 0 {
+		t.Fatal("некорректная запись дошла до регистрации")
+	}
+	for _, path := range []string{dir, temp} {
+		files, err := os.ReadDir(path)
+		if err != nil || len(files) != 0 {
+			t.Fatalf("после ошибки остались файлы: %v, %v", files, err)
+		}
+	}
+	if _, err := service.AcceptRecording(ctx, user, "exact", bytes.NewReader(exact)); err != nil {
+		t.Fatal(err)
+	}
+	if reg := registry.registered[0]; reg.Size != limit || reg.Format != "wav" {
+		t.Fatalf("данные записи: %+v", reg)
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
+	dir := t.TempDir()
+	store, err := disk.NewOriginalStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &registrationProbe{}
+	service := recordingService(t, meetings.RecordingConfig{
+		Namespace: "small", Originals: store, Registry: registry, MaxBytes: 46,
+	})
+	user := meetings.Identity{Source: "cli", ExternalID: "7"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := readFunc(func(p []byte) (int, error) {
+		cancel()
+		return copy(p, sampleWAV(46)), io.EOF
+	})
+	if _, err := service.AcceptRecording(ctx, user, "key", src); !errors.Is(err, context.Canceled) {
+		t.Fatalf("отмена во время чтения: %v", err)
+	}
+	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(48))); !errors.Is(err, meetings.ErrRecordingTooLarge) {
+		t.Fatalf("пользовательский лимит: %v", err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 || registry.calls != 0 {
+		t.Fatalf("после отказа: файлы %v, регистраций %d, ошибка %v", files, registry.calls, err)
+	}
+	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(46))); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -20,7 +20,8 @@ var ErrInvalidIdentity = users.ErrInvalidIdentity
 
 // Service управляет встречами и профилями пользователей.
 type Service struct {
-	users UserStore
+	users      UserStore
+	recordings *RecordingConfig
 }
 
 // NewService создаёт сервис с хранилищем пользователей.
