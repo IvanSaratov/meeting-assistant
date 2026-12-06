@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 // RecordingRegistry хранит встречи и задачи обработки в PostgreSQL.
@@ -46,7 +47,7 @@ func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRe
 			FROM meetings WHERE owner_id = $1 AND namespace = $2 AND delivery_hash = $3`
 		err = tx.QueryRowContext(ctx, find, r.OwnerID, r.Namespace, deliveryHash, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
 		if err == nil && !matches {
-			return 0, meetings.ErrOriginalConflict
+			return 0, storage.ErrOriginalConflict
 		}
 	case err == nil:
 		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, 'created')", id)
@@ -61,8 +62,8 @@ func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRe
 }
 
 // Original возвращает ссылку на оригинал только владельцу и в активном наборе данных.
-func (s *RecordingRegistry) Original(ctx context.Context, namespace string, ownerID, meetingID int64) (meetings.OriginalKey, error) {
-	var key meetings.OriginalKey
+func (s *RecordingRegistry) Original(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.OriginalKey, error) {
+	var key storage.OriginalKey
 	if s == nil || s.db == nil {
 		return key, errors.New("не задан пул соединений PostgreSQL")
 	}
@@ -70,7 +71,7 @@ func (s *RecordingRegistry) Original(ctx context.Context, namespace string, owne
 	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1 AND owner_id = $2 AND namespace = $3`,
 		meetingID, ownerID, namespace).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return key, meetings.ErrOriginalNotFound
+		return key, storage.ErrOriginalNotFound
 	}
 	if err != nil {
 		return key, err

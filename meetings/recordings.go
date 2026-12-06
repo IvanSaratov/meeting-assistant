@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,34 +12,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/internal/audio"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 var (
-	ErrOriginalConflict  = errors.New("под ключом отправки уже сохранён другой оригинал")
-	ErrOriginalNotFound  = errors.New("оригинал не найден")
 	ErrRecordingTooLarge = errors.New("запись превышает лимит размера")
 	ErrUnsupportedFormat = audio.ErrUnsupported
 )
-
-// OriginalKey адресует файл одной отправки одного владельца.
-type OriginalKey [sha256.Size]byte
-
-func (k OriginalKey) String() string { return hex.EncodeToString(k[:]) }
-
-// OriginalStore публикует только целые оригиналы и сохраняет их исходные байты.
-type OriginalStore interface {
-	// Put получает поток с позиции 0, проверенный размер и SHA-256.
-	// Одновременный повтор с теми же байтами успешен, с другими даёт ErrOriginalConflict.
-	Put(ctx context.Context, key OriginalKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error
-	Open(ctx context.Context, key OriginalKey) (io.ReadCloser, error)
-}
 
 // RecordingRegistration связывает полностью сохранённую запись с отправкой владельца.
 type RecordingRegistration struct {
 	Namespace   string
 	OwnerID     int64
 	DeliveryKey string
-	Key         OriginalKey
+	Key         storage.OriginalKey
 	SHA256      [sha256.Size]byte
 	Size        int64
 	Format      string
@@ -51,14 +36,14 @@ type RecordingRegistry interface {
 	// Register атомарно создаёт встречу и задачу created. Повтор возвращает прежний ID.
 	Register(ctx context.Context, recording RecordingRegistration) (int64, error)
 	// Original ищет ссылку только в указанном наборе данных и у указанного владельца.
-	Original(ctx context.Context, namespace string, ownerID, meetingID int64) (OriginalKey, error)
+	Original(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.OriginalKey, error)
 }
 
 // RecordingConfig задаёт одно активное хранилище для приёма встреч.
 type RecordingConfig struct {
 	// Namespace — постоянное имя набора данных. При переходе на новое хранилище укажите новое имя.
 	Namespace string
-	Originals OriginalStore
+	Originals storage.OriginalStore
 	Registry  RecordingRegistry
 	// MaxBytes ограничивает размер одного оригинала. Нулевое значение выбирает 5 МиБ.
 	MaxBytes int64
@@ -118,8 +103,8 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 		switch {
 		case openErr == nil:
 			original.Close()
-			return 0, ErrOriginalConflict
-		case !errors.Is(openErr, ErrOriginalNotFound):
+			return 0, storage.ErrOriginalConflict
+		case !errors.Is(openErr, storage.ErrOriginalNotFound):
 			return 0, errors.Join(err, openErr)
 		}
 	}
@@ -158,7 +143,7 @@ func (s *Service) OpenOriginal(ctx context.Context, owner Identity, meetingID in
 	return s.recordings.Originals.Open(ctx, key)
 }
 
-func originalKey(namespace string, owner Identity, deliveryKey string) OriginalKey {
+func originalKey(namespace string, owner Identity, deliveryKey string) storage.OriginalKey {
 	hash := sha256.New()
 	for _, field := range []string{namespace, owner.Source, owner.ExternalID, deliveryKey} {
 		var length [8]byte
@@ -166,7 +151,7 @@ func originalKey(namespace string, owner Identity, deliveryKey string) OriginalK
 		hash.Write(length[:])
 		io.WriteString(hash, field)
 	}
-	var key OriginalKey
+	var key storage.OriginalKey
 	hash.Sum(key[:0])
 	return key
 }

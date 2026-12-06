@@ -1,4 +1,4 @@
-package s3store_test
+package s3_test
 
 import (
 	"context"
@@ -15,19 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings"
-	"github.com/IvanSaratov/meeting-assistant/meetings/s3store"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage/s3"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
 
-func testStore(t *testing.T, handler http.HandlerFunc) *s3store.OriginalStore {
+func testStore(t *testing.T, handler http.HandlerFunc) *s3.OriginalStore {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client := s3.New(s3.Options{
+	client := awss3.New(awss3.Options{
 		Region:       "us-east-1",
 		Credentials:  aws.AnonymousCredentials{},
 		BaseEndpoint: aws.String(server.URL),
@@ -35,7 +35,7 @@ func testStore(t *testing.T, handler http.HandlerFunc) *s3store.OriginalStore {
 		HTTPClient:   server.Client(),
 		Retryer:      retry.NewStandard(func(o *retry.StandardOptions) { o.MaxBackoff = time.Millisecond }),
 	})
-	store, err := s3store.NewOriginalStore(client, "originals")
+	store, err := s3.NewOriginalStore(client, "originals")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func s3Error(w http.ResponseWriter, status int, code string) {
 	fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", code)
 }
 
-func put(store *s3store.OriginalStore, key meetings.OriginalKey, body string) error {
+func put(store *s3.OriginalStore, key storage.OriginalKey, body string) error {
 	return store.Put(context.Background(), key, strings.NewReader(body), int64(len(body)), sha256.Sum256([]byte(body)))
 }
 
@@ -57,7 +57,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 	var saved []byte
 	var checksum string
 	first := true
-	key := meetings.OriginalKey{0xab}
+	key := storage.OriginalKey{0xab}
 	store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -106,7 +106,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	if _, err := store.Open(ctx, key); !errors.Is(err, meetings.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
 		t.Fatalf("Open missing key = %v", err)
 	}
 	start := make(chan struct{})
@@ -123,7 +123,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 			t.Errorf("Put = %v", err)
 		}
 	}
-	if err := put(store, key, "xyz"); !errors.Is(err, meetings.ErrOriginalConflict) {
+	if err := put(store, key, "xyz"); !errors.Is(err, storage.ErrOriginalConflict) {
 		t.Errorf("different bytes = %v", err)
 	}
 	r, err := store.Open(ctx, key)
@@ -154,10 +154,10 @@ func TestDuplicateHashesBytesWhenFullChecksumUnavailable(t *testing.T) {
 					io.WriteString(w, "abc")
 				}
 			})
-			if err := put(store, meetings.OriginalKey{1}, "abc"); err != nil {
+			if err := put(store, storage.OriginalKey{1}, "abc"); err != nil {
 				t.Error(err)
 			}
-			if err := put(store, meetings.OriginalKey{1}, "xyz"); !errors.Is(err, meetings.ErrOriginalConflict) {
+			if err := put(store, storage.OriginalKey{1}, "xyz"); !errors.Is(err, storage.ErrOriginalConflict) {
 				t.Errorf("different bytes = %v", err)
 			}
 		})
@@ -177,7 +177,7 @@ func TestS3ServiceErrorsPropagate(t *testing.T) {
 					w.Header().Set("Content-Length", "3")
 				}
 			})
-			err := put(store, meetings.OriginalKey{1}, "abc")
+			err := put(store, storage.OriginalKey{1}, "abc")
 			var apiErr smithy.APIError
 			if !errors.As(err, &apiErr) || (apiErr.ErrorCode() != "AccessDenied" && apiErr.ErrorCode() != "Forbidden") {
 				t.Fatalf("want SDK service error, got %v", err)

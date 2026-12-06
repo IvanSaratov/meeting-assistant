@@ -11,7 +11,8 @@ import (
 	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
-	"github.com/IvanSaratov/meeting-assistant/meetings/disk"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 )
 
 func sampleWAV(size int) []byte {
@@ -59,14 +60,14 @@ func (r *registrationProbe) Register(_ context.Context, in meetings.RecordingReg
 	return int64(len(r.registered)), nil
 }
 
-func (r *registrationProbe) Original(_ context.Context, namespace string, ownerID, id int64) (meetings.OriginalKey, error) {
+func (r *registrationProbe) Original(_ context.Context, namespace string, ownerID, id int64) (storage.OriginalKey, error) {
 	if id > 0 && id <= int64(len(r.registered)) {
 		entry := r.registered[id-1]
 		if entry.OwnerID == ownerID && entry.Namespace == namespace {
 			return entry.Key, nil
 		}
 	}
-	return meetings.OriginalKey{}, meetings.ErrOriginalNotFound
+	return storage.OriginalKey{}, storage.ErrOriginalNotFound
 }
 
 func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Service {
@@ -109,10 +110,10 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			second := recordingService(t, cfg)
 			changed := bytes.Clone(body)
 			changed[44]++
-			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, meetings.ErrOriginalConflict) {
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrOriginalConflict) {
 				t.Fatalf("утерян оригинал после сбоя: %v", err)
 			}
-			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, meetings.ErrOriginalConflict) {
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, storage.ErrOriginalConflict) {
 				t.Fatalf("под существующим ключом передан другой формат: %v", err)
 			}
 			if registry.calls != 1 {
@@ -131,7 +132,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			if err != nil || !bytes.Equal(got, body) {
 				t.Fatalf("изменились исходные байты: %v", err)
 			}
-			if _, err := second.OpenOriginal(ctx, other, id); !errors.Is(err, meetings.ErrOriginalNotFound) {
+			if _, err := second.OpenOriginal(ctx, other, id); !errors.Is(err, storage.ErrOriginalNotFound) {
 				t.Fatalf("чужая встреча: %v", err)
 			}
 			otherID, err := second.AcceptRecording(ctx, other, "msg-1", bytes.NewReader(changed))
@@ -144,7 +145,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			}
 			cfg.Namespace = "fresh"
 			fresh := recordingService(t, cfg)
-			if _, err := fresh.OpenOriginal(ctx, owner, id); !errors.Is(err, meetings.ErrOriginalNotFound) {
+			if _, err := fresh.OpenOriginal(ctx, owner, id); !errors.Is(err, storage.ErrOriginalNotFound) {
 				t.Fatalf("прежний набор: %v", err)
 			}
 			newID, err = fresh.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed))

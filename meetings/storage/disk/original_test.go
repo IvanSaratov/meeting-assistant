@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings"
-	"github.com/IvanSaratov/meeting-assistant/meetings/disk"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 )
 
 func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
@@ -21,7 +21,7 @@ func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	key := meetings.OriginalKey{1}
+	key := storage.OriginalKey{1}
 	type result struct {
 		body string
 		err  error
@@ -57,7 +57,7 @@ func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
 	for _, result := range got {
 		var want error
 		if result.body != string(saved) {
-			want = meetings.ErrOriginalConflict
+			want = storage.ErrOriginalConflict
 		}
 		if !errors.Is(result.err, want) {
 			t.Errorf("Put(%q) = %v, want %v", result.body, result.err, want)
@@ -88,10 +88,10 @@ func TestFailedWriteNeverPublishesPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	key := meetings.OriginalKey{2}
+	key := storage.OriginalKey{2}
 	sourceErr := errors.New("source disconnected")
 	src := failingSource{strings.NewReader("a"), func() error {
-		if _, err := store.Open(ctx, key); !errors.Is(err, meetings.ErrOriginalNotFound) {
+		if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
 			t.Errorf("Open during Put = %v", err)
 		}
 		return sourceErr
@@ -100,7 +100,7 @@ func TestFailedWriteNeverPublishesPrefix(t *testing.T) {
 	if !errors.Is(err, sourceErr) {
 		t.Fatalf("Put = %v, want source error", err)
 	}
-	if _, err := store.Open(ctx, key); !errors.Is(err, meetings.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
 		t.Errorf("Open after failure = %v", err)
 	}
 	files, err := os.ReadDir(dir)

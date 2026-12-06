@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/lib/pq"
 )
 
@@ -32,7 +33,7 @@ func recordingDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func testOriginalKey(t *testing.T) (key meetings.OriginalKey) {
+func testOriginalKey(t *testing.T) (key storage.OriginalKey) {
 	t.Helper()
 	if _, err := rand.Read(key[:]); err != nil {
 		t.Fatal(err)
@@ -67,7 +68,7 @@ func TestPostgresOriginalPublication(t *testing.T) {
 	changed := bytes.Repeat([]byte("replaced/"), 100000)
 	changed = append(changed, 1, 254)
 	digest := sha256.Sum256(body)
-	if _, err := store.Open(ctx, key); !errors.Is(err, meetings.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
 		t.Fatalf("несуществующий оригинал: %v", err)
 	}
 	if err := store.Put(ctx, partialKey, bytes.NewReader(body[:len(body)-1]), int64(len(body)), digest); err == nil {
@@ -79,7 +80,7 @@ func TestPostgresOriginalPublication(t *testing.T) {
 	if err := store.Put(ctx, partialKey, bytes.NewReader(changed), int64(len(changed)), digest); err == nil {
 		t.Fatal("принята запись с неверной контрольной суммой")
 	}
-	if _, err := store.Open(ctx, partialKey); !errors.Is(err, meetings.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, partialKey); !errors.Is(err, storage.ErrOriginalNotFound) {
 		t.Fatalf("после обрыва виден частичный оригинал: %v", err)
 	}
 	type result struct {
@@ -111,7 +112,7 @@ func TestPostgresOriginalPublication(t *testing.T) {
 			}
 			accepted = r.data
 			success++
-		case errors.Is(r.err, meetings.ErrOriginalConflict):
+		case errors.Is(r.err, storage.ErrOriginalConflict):
 			conflicts++
 		default:
 			t.Fatal(r.err)
@@ -201,12 +202,12 @@ func TestPostgresRecordingRegistration(t *testing.T) {
 	}
 	changed := req
 	changed.SHA256 = sha256.Sum256([]byte("else"))
-	if _, err := reg.Register(ctx, changed); !errors.Is(err, meetings.ErrOriginalConflict) {
+	if _, err := reg.Register(ctx, changed); !errors.Is(err, storage.ErrOriginalConflict) {
 		t.Fatalf("конфликт: %v", err)
 	}
 	changed = req
 	changed.Key = testOriginalKey(t)
-	if _, err := reg.Register(ctx, changed); !errors.Is(err, meetings.ErrOriginalConflict) {
+	if _, err := reg.Register(ctx, changed); !errors.Is(err, storage.ErrOriginalConflict) {
 		t.Fatalf("подмена ключа: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, "SELECT count(*), min(state) FROM processing_tasks WHERE meeting_id=$1", meetingID).Scan(&count, &state); err != nil || count != 1 || state != "processing" {
@@ -220,7 +221,7 @@ func TestPostgresRecordingRegistration(t *testing.T) {
 		owner     int64
 		id        int64
 	}{{"other", user.ID, meetingID}, {req.Namespace, user.ID + 1, meetingID}, {req.Namespace, user.ID, -1}} {
-		if _, err := reg.Original(ctx, scope.namespace, scope.owner, scope.id); !errors.Is(err, meetings.ErrOriginalNotFound) {
+		if _, err := reg.Original(ctx, scope.namespace, scope.owner, scope.id); !errors.Is(err, storage.ErrOriginalNotFound) {
 			t.Fatalf("недоступная встреча: %v", err)
 		}
 	}
