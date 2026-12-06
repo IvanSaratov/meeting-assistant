@@ -50,7 +50,7 @@ func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRe
 			return 0, storage.ErrOriginalConflict
 		}
 	case err == nil:
-		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, 'created')", id)
+		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, $2)", id, meetings.StateCreated)
 	}
 	if err != nil {
 		return 0, err
