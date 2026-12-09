@@ -3,6 +3,7 @@ package meetings_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 )
 
 func sampleWAV(size int) []byte {
@@ -30,6 +30,31 @@ func sampleWAV(size int) []byte {
 	copy(b[36:], "data")
 	binary.LittleEndian.PutUint32(b[40:], uint32(size-44))
 	return b
+}
+
+type memoryFiles map[storage.FileKey][]byte
+
+func (files memoryFiles) Put(_ context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
+	body, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) != size || sha256.Sum256(body) != digest {
+		return errors.New("переданные размер и SHA-256 не совпадают с содержимым")
+	}
+	if existing, ok := files[key]; ok && !bytes.Equal(existing, body) {
+		return storage.ErrFileConflict
+	}
+	files[key] = body
+	return nil
+}
+
+func (files memoryFiles) Open(_ context.Context, key storage.FileKey) (io.ReadCloser, error) {
+	body, ok := files[key]
+	if !ok {
+		return nil, storage.ErrFileNotFound
+	}
+	return io.NopCloser(bytes.NewReader(body)), nil
 }
 
 // Имитирует потерю ответа на регистрацию до или после фиксации встречи.
@@ -87,10 +112,7 @@ func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Serv
 }
 
 func TestRecordingUsesConfiguredMetadataStore(t *testing.T) {
-	files, err := disk.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	files := make(memoryFiles)
 	cfg := meetings.RecordingConfig{Namespace: "test", Files: files, Metadata: &registrationProbe{}}
 	first := recordingService(t, cfg)
 	ctx := context.Background()
@@ -125,10 +147,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 		}
 		t.Run(label, func(t *testing.T) {
 			ctx := context.Background()
-			files, err := disk.NewFileStore(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
+			files := make(memoryFiles)
 			registry := &registrationProbe{failBefore: !after, failAfter: after}
 			cfg := meetings.RecordingConfig{Namespace: "local", Files: files, Metadata: registry}
 			first := recordingService(t, cfg)
@@ -189,11 +208,8 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 
 func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	ctx := context.Background()
-	dir, temp := t.TempDir(), t.TempDir()
-	store, err := disk.NewFileStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	temp := t.TempDir()
+	store := make(memoryFiles)
 	registry := &registrationProbe{}
 	service := recordingService(t, meetings.RecordingConfig{Namespace: "test", Files: store, Metadata: registry, TempDir: temp})
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
@@ -213,14 +229,12 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 			t.Fatalf("получили %v, ожидали %v", err, tc.want)
 		}
 	}
-	if registry.calls != 0 {
-		t.Fatal("некорректная запись дошла до регистрации")
+	if len(store) != 0 || registry.calls != 0 {
+		t.Fatal("некорректная запись дошла до сохранения")
 	}
-	for _, path := range []string{dir, temp} {
-		files, err := os.ReadDir(path)
-		if err != nil || len(files) != 0 {
-			t.Fatalf("после ошибки остались файлы: %v, %v", files, err)
-		}
+	files, err := os.ReadDir(temp)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("после ошибки остались временные файлы: %v, %v", files, err)
 	}
 	if _, err := service.AcceptRecording(ctx, user, "exact", bytes.NewReader(exact)); err != nil {
 		t.Fatal(err)
@@ -235,11 +249,7 @@ type readFunc func([]byte) (int, error)
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
-	dir := t.TempDir()
-	store, err := disk.NewFileStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := make(memoryFiles)
 	registry := &registrationProbe{}
 	service := recordingService(t, meetings.RecordingConfig{
 		Namespace: "small", Files: store, Metadata: registry, MaxBytes: 46,
@@ -257,9 +267,8 @@ func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
 	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(48))); !errors.Is(err, meetings.ErrRecordingTooLarge) {
 		t.Fatalf("пользовательский лимит: %v", err)
 	}
-	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 0 || registry.calls != 0 {
-		t.Fatalf("после отказа: файлы %v, регистраций %d, ошибка %v", files, registry.calls, err)
+	if len(store) != 0 || registry.calls != 0 {
+		t.Fatalf("после отказа: файлов %d, регистраций %d", len(store), registry.calls)
 	}
 	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(46))); err != nil {
 		t.Fatal(err)

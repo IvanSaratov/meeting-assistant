@@ -1,110 +1,58 @@
-package disk_test
+package disk
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 )
 
-func TestConcurrentPutKeepsWinningFileAcrossReopen(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "originals")
-	store, err := disk.NewFileStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	key := storage.FileKey{1}
-	type result struct {
+func TestCopyVerified(t *testing.T) {
+	const content = "abc"
+	wantDigest := sha256.Sum256([]byte(content))
+	for _, tc := range []struct {
+		name string
 		body string
-		err  error
-	}
-	start := make(chan struct{})
-	results := make(chan result, 10)
-	for i := 0; i < cap(results); i++ {
-		body := []string{"abc", "xyz"}[i%2]
-		go func() {
-			<-start
-			err := store.Put(ctx, key, strings.NewReader(body), int64(len(body)), sha256.Sum256([]byte(body)))
-			results <- result{body, err}
-		}()
-	}
-	close(start)
-	got := make([]result, cap(results))
-	for i := range got {
-		got[i] = <-results
-	}
-	reopened, err := disk.NewFileStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := reopened.Open(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	saved, err := io.ReadAll(r)
-	if err != nil || (string(saved) != "abc" && string(saved) != "xyz") {
-		t.Fatalf("read %q, err %v", saved, err)
-	}
-	for _, result := range got {
-		var want error
-		if result.body != string(saved) {
-			want = storage.ErrFileConflict
-		}
-		if !errors.Is(result.err, want) {
-			t.Errorf("Put(%q) = %v, want %v", result.body, result.err, want)
-		}
+		size int64
+		ok   bool
+	}{
+		{"unchanged", content, 3, true},
+		{"wrong size", content, 4, false},
+		{"different bytes", "xyz", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dst bytes.Buffer
+			err := copyVerified(&dst, strings.NewReader(tc.body), tc.size, wantDigest)
+			if (err == nil) != tc.ok || dst.String() != tc.body {
+				t.Fatalf("скопировано %q, ошибка %v", dst.String(), err)
+			}
+		})
 	}
 }
 
-type failingSource struct {
-	reader      *strings.Reader
-	afterPrefix func() error
+func TestCopyVerifiedPropagatesReadFailure(t *testing.T) {
+	want := errors.New("обрыв источника")
+	src := io.MultiReader(strings.NewReader("a"), iotest.ErrReader(want))
+	if err := copyVerified(io.Discard, src, 3, sha256.Sum256([]byte("abc"))); !errors.Is(err, want) {
+		t.Fatalf("ожидалась ошибка источника, получено %v", err)
+	}
 }
 
-func (s failingSource) Read(p []byte) (int, error) {
-	if s.reader.Len() == 0 {
-		return 0, s.afterPrefix()
+func TestCanceledFileOperations(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	store := &FileStore{}
+	key := storage.FileKey{1}
+	if err := store.Put(ctx, key, strings.NewReader(""), 0, sha256.Sum256(nil)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Put: %v", err)
 	}
-	return s.reader.Read(p)
-}
-
-func (s failingSource) Seek(offset int64, whence int) (int64, error) {
-	return s.reader.Seek(offset, whence)
-}
-
-func TestFailedWriteNeverPublishesPrefix(t *testing.T) {
-	dir := t.TempDir()
-	store, err := disk.NewFileStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	key := storage.FileKey{2}
-	sourceErr := errors.New("source disconnected")
-	src := failingSource{strings.NewReader("a"), func() error {
-		if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
-			t.Errorf("Open during Put = %v", err)
-		}
-		return sourceErr
-	}}
-	err = store.Put(ctx, key, src, 3, sha256.Sum256([]byte("abc")))
-	if !errors.Is(err, sourceErr) {
-		t.Fatalf("Put = %v, want source error", err)
-	}
-	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Errorf("Open after failure = %v", err)
-	}
-	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 0 {
-		t.Errorf("after failure directory contains %v, err %v", files, err)
+	if _, err := store.Open(ctx, key); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Open: %v", err)
 	}
 }

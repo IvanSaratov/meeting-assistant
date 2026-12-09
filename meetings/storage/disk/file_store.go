@@ -46,11 +46,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, hash), src)
-	if err == nil && (n != size || !bytes.Equal(hash.Sum(nil), digest[:])) {
-		err = errors.New("исходный файл изменился при записи")
-	}
+	err = copyVerified(tmp, src, size, digest)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -78,6 +74,18 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+func copyVerified(dst io.Writer, src io.Reader, size int64, digest [sha256.Size]byte) error {
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, hash), src)
+	if err != nil {
+		return err
+	}
+	if n != size || !bytes.Equal(hash.Sum(nil), digest[:]) {
+		return errors.New("исходный файл изменился при записи")
+	}
+	return nil
 }
 
 func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, digest [sha256.Size]byte) error {

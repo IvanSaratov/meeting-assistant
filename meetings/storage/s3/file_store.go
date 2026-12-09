@@ -18,9 +18,15 @@ import (
 	"github.com/aws/smithy-go"
 )
 
+type objectClient interface {
+	PutObject(context.Context, *awss3.PutObjectInput, ...func(*awss3.Options)) (*awss3.PutObjectOutput, error)
+	HeadObject(context.Context, *awss3.HeadObjectInput, ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error)
+	GetObject(context.Context, *awss3.GetObjectInput, ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
+}
+
 // FileStore публикует неизменяемые объекты в одном бакете.
 type FileStore struct {
-	client *awss3.Client
+	client objectClient
 	bucket string
 }
 

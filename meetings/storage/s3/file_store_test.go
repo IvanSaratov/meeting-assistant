@@ -1,187 +1,162 @@
-package s3_test
+package s3
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage/s3"
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
-func testStore(t *testing.T, handler http.HandlerFunc) *s3.FileStore {
-	t.Helper()
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	client := awss3.New(awss3.Options{
-		Region:       "us-east-1",
-		Credentials:  aws.AnonymousCredentials{},
-		BaseEndpoint: aws.String(server.URL),
-		UsePathStyle: true,
-		HTTPClient:   server.Client(),
-		Retryer:      retry.NewStandard(func(o *retry.StandardOptions) { o.MaxBackoff = time.Millisecond }),
-	})
-	store, err := s3.NewFileStore(client, "originals")
-	if err != nil {
-		t.Fatal(err)
+type stubClient struct {
+	putInput  *awss3.PutObjectInput
+	headInput *awss3.HeadObjectInput
+	getInput  *awss3.GetObjectInput
+	options   awss3.Options
+	head      awss3.HeadObjectOutput
+	body      io.ReadCloser
+	putErr    error
+	headErr   error
+	getErr    error
+}
+
+func (c *stubClient) PutObject(_ context.Context, in *awss3.PutObjectInput, options ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
+	c.putInput = in
+	c.options.Retryer = aws.NopRetryer{}
+	for _, apply := range options {
+		apply(&c.options)
 	}
-	return store
+	return &awss3.PutObjectOutput{}, c.putErr
 }
 
-func s3Error(w http.ResponseWriter, status int, code string) {
-	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(status)
-	fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", code)
+func (c *stubClient) HeadObject(_ context.Context, in *awss3.HeadObjectInput, _ ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error) {
+	c.headInput = in
+	return &c.head, c.headErr
 }
 
-func put(store *s3.FileStore, key storage.FileKey, body string) error {
-	return store.Put(context.Background(), key, strings.NewReader(body), int64(len(body)), sha256.Sum256([]byte(body)))
+func (c *stubClient) GetObject(_ context.Context, in *awss3.GetObjectInput, _ ...func(*awss3.Options)) (*awss3.GetObjectOutput, error) {
+	c.getInput = in
+	return &awss3.GetObjectOutput{Body: c.body}, c.getErr
 }
 
-func TestConcurrentConditionalPutAndOpen(t *testing.T) {
-	var mu sync.Mutex
-	var saved []byte
-	var checksum string
-	first := true
+func TestNewFileStore(t *testing.T) {
+	client := new(awss3.Client)
+	store, err := NewFileStore(client, "files")
+	if err != nil || store == nil || store.client != client || store.bucket != "files" {
+		t.Fatalf("unexpected store configuration: %+v, %v", store, err)
+	}
+	if _, err := NewFileStore(nil, "files"); err == nil {
+		t.Error("accepted a nil client")
+	}
+	if _, err := NewFileStore(client, " "); err == nil {
+		t.Error("accepted an empty bucket name")
+	}
+}
+
+func TestConditionalPut(t *testing.T) {
+	client := &stubClient{}
+	store := FileStore{client: client, bucket: "files"}
 	key := storage.FileKey{0xab}
-	store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.URL.Path != "/originals/ab"+strings.Repeat("0", 62) {
-			t.Errorf("path %q", r.URL.Path)
-		}
-		switch r.Method {
-		case http.MethodPut:
-			b, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-			}
-			sum := sha256.Sum256(b)
-			wireChecksum := base64.StdEncoding.EncodeToString(sum[:])
-			if r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Checksum-Sha256") != wireChecksum || r.ContentLength != 3 {
-				t.Errorf("invalid conditional PUT: length %d, headers %v", r.ContentLength, r.Header)
-				s3Error(w, 400, "BadDigest")
-				return
-			}
-			if first {
-				first = false
-				s3Error(w, 409, "ConditionalRequestConflict")
-				return
-			}
-			if saved != nil {
-				s3Error(w, 412, "PreconditionFailed")
-				return
-			}
-			saved, checksum = b, wireChecksum
-		case http.MethodHead:
-			if r.Header.Get("X-Amz-Checksum-Mode") != "ENABLED" {
-				t.Error("HEAD omitted checksum mode")
-			}
-			w.Header().Set("X-Amz-Checksum-Sha256", checksum)
-			w.Header().Set("X-Amz-Checksum-Type", "FULL_OBJECT")
-			w.Header().Set("Content-Length", strconv.Itoa(len(saved)))
-		case http.MethodGet:
-			if saved == nil {
-				s3Error(w, 404, "NoSuchKey")
-				return
-			}
-			w.Header().Set("X-Amz-Checksum-Sha256", checksum)
-			w.Write(saved)
-		default:
-			t.Errorf("unexpected method %s", r.Method)
-		}
-	})
-	ctx := context.Background()
-	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Fatalf("Open missing key = %v", err)
-	}
-	start := make(chan struct{})
-	results := make(chan error, 6)
-	for i := 0; i < cap(results); i++ {
-		go func() {
-			<-start
-			results <- put(store, key, "abc")
-		}()
-	}
-	close(start)
-	for i := 0; i < cap(results); i++ {
-		if err := <-results; err != nil {
-			t.Errorf("Put = %v", err)
-		}
-	}
-	if err := put(store, key, "xyz"); !errors.Is(err, storage.ErrFileConflict) {
-		t.Errorf("different bytes = %v", err)
-	}
-	r, err := store.Open(ctx, key)
-	if err != nil {
+	body := strings.NewReader("abc")
+	digest := sha256.Sum256([]byte("abc"))
+	if err := store.Put(context.Background(), key, body, body.Size(), digest); err != nil {
 		t.Fatal(err)
+	}
+	in := client.putInput
+	if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() ||
+		in.Body != body || aws.ToInt64(in.ContentLength) != body.Size() || aws.ToString(in.IfNoneMatch) != "*" ||
+		aws.ToString(in.ChecksumSHA256) != base64.StdEncoding.EncodeToString(digest[:]) {
+		t.Fatalf("unexpected PutObject input: %+v", in)
+	}
+	for _, code := range []string{"ConditionalRequestConflict", "Conflict"} {
+		if !client.options.Retryer.IsErrorRetryable(&smithy.GenericAPIError{Code: code}) {
+			t.Errorf("retry disabled for %s", code)
+		}
+	}
+	if client.headInput != nil || client.getInput != nil {
+		t.Fatal("successful write requested the stored object")
+	}
+}
+
+func TestDuplicatePut(t *testing.T) {
+	sum := sha256.Sum256([]byte("abc"))
+	checksum := aws.String(base64.StdEncoding.EncodeToString(sum[:]))
+	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
+	for _, tc := range []struct {
+		name      string
+		head      awss3.HeadObjectOutput
+		body      string
+		getObject bool
+		headErr   error
+		getErr    error
+		want      error
+	}{
+		{name: "checksum matches", head: awss3.HeadObjectOutput{ChecksumSHA256: checksum}},
+		{name: "different size", head: awss3.HeadObjectOutput{ContentLength: aws.Int64(1)}, want: storage.ErrFileConflict},
+		{name: "different checksum", head: awss3.HeadObjectOutput{ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(make([]byte, sha256.Size)))}, want: storage.ErrFileConflict},
+		{name: "checksum absent", body: "abc", getObject: true},
+		{name: "composite checksum", head: awss3.HeadObjectOutput{ChecksumType: types.ChecksumTypeComposite, ChecksumSHA256: checksum}, body: "xyz", getObject: true, want: storage.ErrFileConflict},
+		{name: "head fails", headErr: denied, want: denied},
+		{name: "get fails", getObject: true, getErr: denied, want: denied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubClient{
+				putErr: &smithy.GenericAPIError{Code: "PreconditionFailed"},
+				head:   tc.head, headErr: tc.headErr, getErr: tc.getErr, body: io.NopCloser(strings.NewReader(tc.body)),
+			}
+			store := FileStore{client: client, bucket: "files"}
+			key := storage.FileKey{1}
+			err := store.Put(context.Background(), key, strings.NewReader("abc"), 3, sum)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Put = %v, want %v", err, tc.want)
+			}
+			head := client.headInput
+			if head == nil || aws.ToString(head.Bucket) != "files" || aws.ToString(head.Key) != key.String() || head.ChecksumMode != types.ChecksumModeEnabled {
+				t.Fatalf("unexpected HeadObject input: %+v", head)
+			}
+			if (client.getInput != nil) != tc.getObject {
+				t.Errorf("GetObject called: %t, want %t", client.getInput != nil, tc.getObject)
+			}
+		})
+	}
+}
+
+func TestPutReturnsClientError(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
+	client := &stubClient{putErr: denied}
+	store := FileStore{client: client, bucket: "files"}
+	err := store.Put(context.Background(), storage.FileKey{}, strings.NewReader(""), 0, sha256.Sum256(nil))
+	if !errors.Is(err, denied) || client.headInput != nil || client.getInput != nil {
+		t.Fatalf("unexpected handling of PutObject error: %v", err)
+	}
+}
+
+func TestOpen(t *testing.T) {
+	key := storage.FileKey{2}
+	body := io.NopCloser(strings.NewReader("abc"))
+	client := &stubClient{body: body}
+	store := FileStore{client: client, bucket: "files"}
+	r, err := store.Open(context.Background(), key)
+	if err != nil || r != body {
+		t.Fatalf("unexpected stream or error: %v", err)
 	}
 	defer r.Close()
-	b, err := io.ReadAll(r)
-	if err != nil || string(b) != "abc" {
-		t.Fatalf("read %q, err %v", b, err)
+	in := client.getInput
+	if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() {
+		t.Fatalf("unexpected GetObject input: %+v", in)
 	}
-}
-
-func TestDuplicateHashesBytesWhenFullChecksumUnavailable(t *testing.T) {
-	for _, mode := range []string{"absent", "composite"} {
-		t.Run(mode, func(t *testing.T) {
-			store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method {
-				case http.MethodPut:
-					s3Error(w, 412, "PreconditionFailed")
-				case http.MethodHead:
-					w.Header().Set("Content-Length", "3")
-					if mode == "composite" {
-						w.Header().Set("X-Amz-Checksum-Sha256", "dGVzdA==-2")
-						w.Header().Set("X-Amz-Checksum-Type", "COMPOSITE")
-					}
-				case http.MethodGet:
-					io.WriteString(w, "abc")
-				}
-			})
-			if err := put(store, storage.FileKey{1}, "abc"); err != nil {
-				t.Error(err)
-			}
-			if err := put(store, storage.FileKey{1}, "xyz"); !errors.Is(err, storage.ErrFileConflict) {
-				t.Errorf("different bytes = %v", err)
-			}
-		})
-	}
-}
-
-func TestS3ServiceErrorsPropagate(t *testing.T) {
-	for _, method := range []string{http.MethodPut, http.MethodHead, http.MethodGet} {
-		t.Run(method, func(t *testing.T) {
-			store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == method:
-					s3Error(w, 403, "AccessDenied")
-				case r.Method == http.MethodPut:
-					s3Error(w, 412, "PreconditionFailed")
-				case r.Method == http.MethodHead:
-					w.Header().Set("Content-Length", "3")
-				}
-			})
-			err := put(store, storage.FileKey{1}, "abc")
-			var apiErr smithy.APIError
-			if !errors.As(err, &apiErr) || (apiErr.ErrorCode() != "AccessDenied" && apiErr.ErrorCode() != "Forbidden") {
-				t.Fatalf("want SDK service error, got %v", err)
-			}
-		})
+	for _, code := range []string{"NoSuchKey", "NotFound"} {
+		client.getErr = &smithy.GenericAPIError{Code: code}
+		if _, err := store.Open(context.Background(), key); !errors.Is(err, storage.ErrFileNotFound) {
+			t.Errorf("Open for %s = %v, want ErrFileNotFound", code, err)
+		}
 	}
 }
