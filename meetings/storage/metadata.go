@@ -39,4 +39,7 @@ type MetadataStore interface {
 	// FileKey возвращает ключ файла встречи владельца в указанном наборе данных.
 	// Для отсутствующей или недоступной владельцу встречи возвращается ErrFileNotFound.
 	FileKey(ctx context.Context, namespace string, ownerID, meetingID int64) (FileKey, error)
+	// Status читает статус встречи владельца в указанном наборе данных.
+	// Для чужой или отсутствующей встречи возвращается ErrMeetingNotFound.
+	Status(ctx context.Context, namespace string, ownerID, meetingID int64) (StatusRecord, error)
 }

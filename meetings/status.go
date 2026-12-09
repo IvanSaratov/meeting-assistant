@@ -1,6 +1,9 @@
 package meetings
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // TaskState — состояние задачи обработки встречи.
 type TaskState string
@@ -30,4 +33,28 @@ type MeetingStatus struct {
 	StateChangedAt time.Time
 	// ErrorMessage содержит понятную владельцу причину сбоя при StateFailed, иначе пусто.
 	ErrorMessage string
+}
+
+// Status возвращает текущий статус встречи владельца в активном наборе данных.
+// При первом обращении создаётся профиль. Для чужого или отсутствующего ID
+// метод возвращает storage.ErrMeetingNotFound.
+func (s *Service) Status(ctx context.Context, owner Identity, meetingID int64) (MeetingStatus, error) {
+	if s.recordings == nil {
+		return MeetingStatus{}, errRecordingsNotConfigured
+	}
+	user, err := s.GetOrCreateUser(ctx, owner)
+	if err != nil {
+		return MeetingStatus{}, err
+	}
+	record, err := s.recordings.Metadata.Status(ctx, s.recordings.Namespace, user.ID, meetingID)
+	if err != nil {
+		return MeetingStatus{}, err
+	}
+	return MeetingStatus{
+		MeetingID:      record.MeetingID,
+		State:          TaskState(record.State),
+		CreatedAt:      record.CreatedAt,
+		StateChangedAt: record.StateChangedAt,
+		ErrorMessage:   record.ErrorMessage,
+	}, nil
 }

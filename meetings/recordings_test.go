@@ -95,6 +95,10 @@ func (r *registrationProbe) FileKey(_ context.Context, namespace string, ownerID
 	return storage.FileKey{}, storage.ErrFileNotFound
 }
 
+func (*registrationProbe) Status(context.Context, string, int64, int64) (storage.StatusRecord, error) {
+	return storage.StatusRecord{}, errors.New("неожиданный запрос статуса при проверке приёма записи")
+}
+
 func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Service {
 	t.Helper()
 	users := userStoreFunc(func(ctx context.Context, identity meetings.Identity) (meetings.User, error) {

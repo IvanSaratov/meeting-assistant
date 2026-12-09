@@ -1,0 +1,116 @@
+package meetings_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+)
+
+// Подставляем только чтение статуса. Обращение к любому другому методу уронит тест.
+type statusMetadata struct {
+	storage.MetadataStore
+	read func(context.Context, string, int64, int64) (storage.StatusRecord, error)
+}
+
+func (m statusMetadata) Status(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.StatusRecord, error) {
+	return m.read(ctx, namespace, ownerID, meetingID)
+}
+
+func newStatusService(t *testing.T, users meetings.UserStore, metadata statusMetadata) *meetings.Service {
+	t.Helper()
+	service, err := meetings.NewRecordingService(users, meetings.RecordingConfig{
+		Namespace: "work", Files: struct{ storage.FileStore }{}, Metadata: metadata,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func TestServiceStatus(t *testing.T) {
+	const ownerID, meetingID int64 = 12, 41
+	owner := meetings.Identity{Source: "vk", ExternalID: "0042"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	created := time.Unix(1000, 0).UTC()
+	failure := errors.New("ошибка хранилища")
+	for _, tc := range []struct {
+		name string
+		want meetings.MeetingStatus
+		err  error
+	}{
+		{"created", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateCreated, CreatedAt: created, StateChangedAt: created}, nil},
+		{"failed", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateFailed, CreatedAt: created, StateChangedAt: created.Add(time.Minute), ErrorMessage: "Сбой распознавания"}, nil},
+		{"legacy", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateProcessing, CreatedAt: created}, nil},
+		{"not_found", meetings.MeetingStatus{}, storage.ErrMeetingNotFound},
+		{"storage_error", meetings.MeetingStatus{}, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users := userStoreFunc(func(gotCtx context.Context, identity meetings.Identity) (meetings.User, error) {
+				if gotCtx != ctx || identity != owner {
+					t.Fatalf("в хранилище профилей переданы неверный контекст или владелец: %+v", identity)
+				}
+				return meetings.User{ID: ownerID, Identity: identity}, nil
+			})
+			calls := 0
+			metadata := statusMetadata{read: func(gotCtx context.Context, ns string, userID, id int64) (storage.StatusRecord, error) {
+				calls++
+				if gotCtx != ctx || ns != "work" || userID != ownerID || id != meetingID {
+					t.Fatalf("неверный контекст или область запроса: %q, %d, %d", ns, userID, id)
+				}
+				return storage.StatusRecord{
+					MeetingID: meetingID, State: string(tc.want.State), CreatedAt: tc.want.CreatedAt,
+					StateChangedAt: tc.want.StateChangedAt, ErrorMessage: tc.want.ErrorMessage,
+				}, tc.err
+			}}
+			got, err := newStatusService(t, users, metadata).Status(ctx, owner, meetingID)
+			if got != tc.want || !errors.Is(err, tc.err) || calls != 1 {
+				t.Fatalf("получено %+v, ошибка %v, запросов %d; ожидалось %+v, %v", got, err, calls, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+func TestServiceStatusRequiresOwnerAndConfiguration(t *testing.T) {
+	owner := meetings.Identity{Source: "cli", ExternalID: "42"}
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	profileErr := errors.New("ошибка профиля")
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		owner      meetings.Identity
+		configured bool
+		wantErr    error
+		wantLookup bool
+	}{
+		{"profile_only_service", ctx, owner, false, nil, false},
+		{"invalid_owner", ctx, meetings.Identity{}, true, meetings.ErrInvalidIdentity, false},
+		{"canceled", canceled, owner, true, context.Canceled, false},
+		{"profile_error", ctx, owner, true, profileErr, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookedUp := false
+			users := userStoreFunc(func(context.Context, meetings.Identity) (meetings.User, error) {
+				lookedUp = true
+				return meetings.User{}, profileErr
+			})
+			service := meetings.NewService(users)
+			if tc.configured {
+				service = newStatusService(t, users, statusMetadata{})
+			}
+			got, err := service.Status(tc.ctx, tc.owner, 41)
+			if got != (meetings.MeetingStatus{}) || err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("получено %+v, ошибка %v; ожидалась ошибка %v", got, err, tc.wantErr)
+			}
+			if lookedUp != tc.wantLookup {
+				t.Fatalf("запрос профиля: %t, ожидалось %t", lookedUp, tc.wantLookup)
+			}
+		})
+	}
+}

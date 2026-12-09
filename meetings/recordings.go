@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrRecordingTooLarge = errors.New("запись превышает лимит размера")
-	ErrUnsupportedFormat = audio.ErrUnsupported
+	ErrRecordingTooLarge       = errors.New("запись превышает лимит размера")
+	ErrUnsupportedFormat       = audio.ErrUnsupported
+	errRecordingsNotConfigured = errors.New("приём записей не настроен")
 )
 
 // RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
@@ -53,7 +54,7 @@ func NewRecordingService(users UserStore, config RecordingConfig) (*Service, err
 // Клиент повторяет ту же отправку с тем же ключом и полным содержимым файла.
 func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
 	if s.recordings == nil {
-		return 0, errors.New("приём записей не настроен")
+		return 0, errRecordingsNotConfigured
 	}
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("требуются ключ отправки и поток записи")
@@ -111,7 +112,7 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 // OpenRecording открывает оригинал встречи владельца. Поток закрывает вызывающий код.
 func (s *Service) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
 	if s.recordings == nil {
-		return nil, errors.New("приём записей не настроен")
+		return nil, errRecordingsNotConfigured
 	}
 	user, err := s.GetOrCreateUser(ctx, owner)
 	if err != nil {
