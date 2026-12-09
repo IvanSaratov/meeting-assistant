@@ -15,7 +15,7 @@ import (
 
 type registrationConn struct {
 	userQueryConn
-	exec       func(string) (driver.Result, error)
+	exec       func(string, []driver.NamedValue) (driver.Result, error)
 	rolledBack bool
 	committed  bool
 }
@@ -26,8 +26,8 @@ func (c *registrationConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx
 func (c *registrationConn) Commit() error   { c.committed = true; return nil }
 func (c *registrationConn) Rollback() error { c.rolledBack = true; return nil }
 
-func (c *registrationConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
-	return c.exec(query)
+func (c *registrationConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.exec(query, args)
 }
 
 type meetingIDRows struct{ done bool }
@@ -43,31 +43,48 @@ func (r *meetingIDRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-func TestRegistrationRollsBackOnTaskFailure(t *testing.T) {
-	failure := errors.New("создание задачи прервано")
-	meetingInserted := false
-	conn := &registrationConn{}
-	conn.query = func(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-		if !strings.HasPrefix(strings.TrimSpace(query), "INSERT INTO meetings ") {
-			return nil, fmt.Errorf("ожидалась вставка встречи: %s", query)
-		}
-		meetingInserted = true
-		return &meetingIDRows{}, nil
-	}
-	conn.exec = func(query string) (driver.Result, error) {
-		if !strings.HasPrefix(strings.TrimSpace(query), "INSERT INTO processing_tasks ") {
-			return nil, fmt.Errorf("ожидалась вставка задачи: %s", query)
-		}
-		return nil, failure
-	}
-	db := sql.OpenDB(connectorFunc(func(context.Context) (driver.Conn, error) { return conn, nil }))
-	defer db.Close()
-	id, err := NewMetadataStore(db).Register(context.Background(), storage.RecordingRegistration{
-		Namespace: "test", OwnerID: 1, DeliveryKey: "event", Format: "wav", Size: 42,
-	})
-	if id != 0 || !errors.Is(err, failure) || !meetingInserted || !conn.rolledBack || conn.committed {
-		t.Fatalf("встреча=%d, ошибка=%v, вставка=%t, откат=%t, фиксация=%t",
-			id, err, meetingInserted, conn.rolledBack, conn.committed)
+func TestRegistrationCreatesMeetingAndTask(t *testing.T) {
+	const insertTask = "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, $2)"
+	for _, tc := range []struct {
+		name    string
+		taskErr error
+		wantID  int64
+	}{
+		{"created_before_worker_starts", nil, 17},
+		{"rollback_on_task_failure", errors.New("создание задачи прервано"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meetings, tasks := 0, 0
+			conn := &registrationConn{}
+			conn.query = func(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+				if !strings.HasPrefix(strings.TrimSpace(query), "INSERT INTO meetings ") {
+					return nil, fmt.Errorf("ожидалась вставка встречи: %s", query)
+				}
+				meetings++
+				return &meetingIDRows{}, nil
+			}
+			conn.exec = func(query string, args []driver.NamedValue) (driver.Result, error) {
+				if strings.Join(strings.Fields(query), " ") != insertTask {
+					return nil, fmt.Errorf("ожидалась вставка задачи: %s", query)
+				}
+				if len(args) != 2 || args[0].Value != int64(17) || args[1].Value != "created" {
+					return nil, fmt.Errorf("ожидалась задача created для встречи 17, получены параметры %v", args)
+				}
+				tasks++
+				return driver.RowsAffected(1), tc.taskErr
+			}
+			db := sql.OpenDB(connectorFunc(func(context.Context) (driver.Conn, error) { return conn, nil }))
+			defer db.Close()
+			id, err := NewMetadataStore(db).Register(context.Background(), storage.RecordingRegistration{
+				Namespace: "test", OwnerID: 1, DeliveryKey: "event", Format: "wav", Size: 42,
+			})
+			if id != tc.wantID || !errors.Is(err, tc.taskErr) || meetings != 1 || tasks != 1 {
+				t.Fatalf("ID=%d, ошибка=%v, вставок встреч=%d, вставок задач=%d", id, err, meetings, tasks)
+			}
+			if conn.committed != (tc.taskErr == nil) || conn.rolledBack != (tc.taskErr != nil) {
+				t.Fatalf("фиксация=%t, откат=%t", conn.committed, conn.rolledBack)
+			}
+		})
 	}
 }
 
@@ -92,7 +109,7 @@ func TestRepeatRegistrationPreservesTask(t *testing.T) {
 			return nil, fmt.Errorf("неожиданный запрос при повторной доставке: %s", query)
 		}
 	}
-	conn.exec = func(query string) (driver.Result, error) {
+	conn.exec = func(query string, _ []driver.NamedValue) (driver.Result, error) {
 		t.Errorf("повторная доставка вызвала запись: %s", query)
 		return driver.RowsAffected(1), nil
 	}
