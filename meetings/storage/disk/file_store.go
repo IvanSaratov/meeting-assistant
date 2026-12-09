@@ -13,16 +13,16 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// OriginalStore публикует неизменяемые файлы по ключу записи.
-type OriginalStore struct {
+// FileStore публикует неизменяемые файлы по ключу записи.
+type FileStore struct {
 	dir string
 }
 
-var _ storage.OriginalStore = (*OriginalStore)(nil)
+var _ storage.FileStore = (*FileStore)(nil)
 
-// NewOriginalStore открывает или создаёт доверенный каталог для оригиналов.
+// NewFileStore открывает или создаёт доверенный каталог для оригиналов.
 // Файловая система должна поддерживать жёсткие ссылки и синхронизацию каталога.
-func NewOriginalStore(dir string) (*OriginalStore, error) {
+func NewFileStore(dir string) (*FileStore, error) {
 	if dir == "" {
 		return nil, errors.New("не задан каталог оригиналов")
 	}
@@ -33,11 +33,11 @@ func NewOriginalStore(dir string) (*OriginalStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &OriginalStore{dir: dir}, nil
+	return &FileStore{dir: dir}, nil
 }
 
 // Put атомарно публикует оригинал или проверяет совпадение при повторе.
-func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
+func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io
 	return dir.Sync()
 }
 
-func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalKey, digest [sha256.Size]byte) error {
+func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, digest [sha256.Size]byte) error {
 	r, err := s.Open(ctx, key)
 	if err != nil {
 		return err
@@ -91,19 +91,19 @@ func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalK
 		return err
 	}
 	if !bytes.Equal(hash.Sum(nil), digest[:]) {
-		return storage.ErrOriginalConflict
+		return storage.ErrFileConflict
 	}
 	return nil
 }
 
 // Open открывает оригинал с начала. Вызывающий код закрывает файл.
-func (s *OriginalStore) Open(ctx context.Context, key storage.OriginalKey) (io.ReadCloser, error) {
+func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	f, err := os.Open(filepath.Join(s.dir, key.String()))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, storage.ErrOriginalNotFound
+		return nil, storage.ErrFileNotFound
 	}
 	if err != nil {
 		return nil, err

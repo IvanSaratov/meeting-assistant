@@ -36,12 +36,12 @@ func sampleWAV(size int) []byte {
 type registrationProbe struct {
 	calls                 int
 	failBefore, failAfter bool
-	registered            []meetings.RecordingRegistration
+	registered            []storage.RecordingRegistration
 }
 
 var lostReply = errors.New("потерян ответ базы")
 
-func (r *registrationProbe) Register(_ context.Context, in meetings.RecordingRegistration) (int64, error) {
+func (r *registrationProbe) Register(_ context.Context, in storage.RecordingRegistration) (int64, error) {
 	r.calls++
 	if r.failBefore {
 		r.failBefore = false
@@ -60,14 +60,14 @@ func (r *registrationProbe) Register(_ context.Context, in meetings.RecordingReg
 	return int64(len(r.registered)), nil
 }
 
-func (r *registrationProbe) Original(_ context.Context, namespace string, ownerID, id int64) (storage.OriginalKey, error) {
+func (r *registrationProbe) FileKey(_ context.Context, namespace string, ownerID, id int64) (storage.FileKey, error) {
 	if id > 0 && id <= int64(len(r.registered)) {
 		entry := r.registered[id-1]
 		if entry.OwnerID == ownerID && entry.Namespace == namespace {
 			return entry.Key, nil
 		}
 	}
-	return storage.OriginalKey{}, storage.ErrOriginalNotFound
+	return storage.FileKey{}, storage.ErrFileNotFound
 }
 
 func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Service {
@@ -86,6 +86,37 @@ func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Serv
 	return service
 }
 
+func TestRecordingUsesConfiguredMetadataStore(t *testing.T) {
+	files, err := disk.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := meetings.RecordingConfig{Namespace: "test", Files: files, Metadata: &registrationProbe{}}
+	first := recordingService(t, cfg)
+	ctx := context.Background()
+	owner := meetings.Identity{Source: "cli", ExternalID: "17"}
+	body := sampleWAV(46)
+	id, err := first.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Metadata = &registrationProbe{}
+	second := recordingService(t, cfg)
+	if _, err := second.OpenRecording(ctx, owner, id); !errors.Is(err, storage.ErrFileNotFound) {
+		t.Fatalf("встреча из другого хранилища метаданных: %v", err)
+	}
+	file, err := first.OpenRecording(ctx, owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, err := io.ReadAll(file)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("чтение файла через исходное хранилище метаданных: %v", err)
+	}
+}
+
 func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 	for _, after := range []bool{false, true} {
 		label := "before commit"
@@ -94,12 +125,12 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 		}
 		t.Run(label, func(t *testing.T) {
 			ctx := context.Background()
-			originals, err := disk.NewOriginalStore(t.TempDir())
+			files, err := disk.NewFileStore(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			registry := &registrationProbe{failBefore: !after, failAfter: after}
-			cfg := meetings.RecordingConfig{Namespace: "local", Originals: originals, Registry: registry}
+			cfg := meetings.RecordingConfig{Namespace: "local", Files: files, Metadata: registry}
 			first := recordingService(t, cfg)
 			owner := meetings.Identity{Source: "cli", ExternalID: "17"}
 			other := meetings.Identity{Source: "vk", ExternalID: "17"}
@@ -110,10 +141,10 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			second := recordingService(t, cfg)
 			changed := bytes.Clone(body)
 			changed[44]++
-			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrOriginalConflict) {
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrFileConflict) {
 				t.Fatalf("утерян оригинал после сбоя: %v", err)
 			}
-			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, storage.ErrOriginalConflict) {
+			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, storage.ErrFileConflict) {
 				t.Fatalf("под существующим ключом передан другой формат: %v", err)
 			}
 			if registry.calls != 1 {
@@ -123,7 +154,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			if err != nil || id != 1 || len(registry.registered) != 1 {
 				t.Fatalf("повтор: id=%d, %v", id, err)
 			}
-			file, err := second.OpenOriginal(ctx, owner, id)
+			file, err := second.OpenRecording(ctx, owner, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +163,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			if err != nil || !bytes.Equal(got, body) {
 				t.Fatalf("изменились исходные байты: %v", err)
 			}
-			if _, err := second.OpenOriginal(ctx, other, id); !errors.Is(err, storage.ErrOriginalNotFound) {
+			if _, err := second.OpenRecording(ctx, other, id); !errors.Is(err, storage.ErrFileNotFound) {
 				t.Fatalf("чужая встреча: %v", err)
 			}
 			otherID, err := second.AcceptRecording(ctx, other, "msg-1", bytes.NewReader(changed))
@@ -145,7 +176,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			}
 			cfg.Namespace = "fresh"
 			fresh := recordingService(t, cfg)
-			if _, err := fresh.OpenOriginal(ctx, owner, id); !errors.Is(err, storage.ErrOriginalNotFound) {
+			if _, err := fresh.OpenRecording(ctx, owner, id); !errors.Is(err, storage.ErrFileNotFound) {
 				t.Fatalf("прежний набор: %v", err)
 			}
 			newID, err = fresh.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed))
@@ -159,12 +190,12 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	ctx := context.Background()
 	dir, temp := t.TempDir(), t.TempDir()
-	store, err := disk.NewOriginalStore(dir)
+	store, err := disk.NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	registry := &registrationProbe{}
-	service := recordingService(t, meetings.RecordingConfig{Namespace: "test", Originals: store, Registry: registry, TempDir: temp})
+	service := recordingService(t, meetings.RecordingConfig{Namespace: "test", Files: store, Metadata: registry, TempDir: temp})
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
 	const limit = 5 << 20
 	exact := sampleWAV(limit)
@@ -205,13 +236,13 @@ func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
 	dir := t.TempDir()
-	store, err := disk.NewOriginalStore(dir)
+	store, err := disk.NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	registry := &registrationProbe{}
 	service := recordingService(t, meetings.RecordingConfig{
-		Namespace: "small", Originals: store, Registry: registry, MaxBytes: 46,
+		Namespace: "small", Files: store, Metadata: registry, MaxBytes: 46,
 	})
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
 	ctx, cancel := context.WithCancel(context.Background())

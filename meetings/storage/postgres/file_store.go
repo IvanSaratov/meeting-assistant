@@ -12,12 +12,14 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// OriginalStore публикует исходные байты в PostgreSQL порциями в одной транзакции.
-type OriginalStore struct{ db *sql.DB }
+// FileStore публикует исходные байты в PostgreSQL порциями в одной транзакции.
+type FileStore struct{ db *sql.DB }
 
-func NewOriginalStore(db *sql.DB) *OriginalStore { return &OriginalStore{db: db} }
+var _ storage.FileStore = (*FileStore)(nil)
 
-func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io.ReadSeeker, size int64, digest [32]byte) error {
+func NewFileStore(db *sql.DB) *FileStore { return &FileStore{db: db} }
+
+func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [32]byte) error {
 	if s == nil || s.db == nil {
 		return errors.New("не задан пул соединений PostgreSQL")
 	}
@@ -44,7 +46,7 @@ func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io
 			return err
 		}
 		if !matches {
-			return storage.ErrOriginalConflict
+			return storage.ErrFileConflict
 		}
 		return tx.Commit()
 	}
@@ -85,7 +87,7 @@ func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io
 	return tx.Commit()
 }
 
-func (s *OriginalStore) Open(ctx context.Context, key storage.OriginalKey) (io.ReadCloser, error) {
+func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("не задан пул соединений PostgreSQL")
 	}
@@ -102,7 +104,7 @@ func (s *OriginalStore) Open(ctx context.Context, key storage.OriginalKey) (io.R
 		if err != nil {
 			return nil, err
 		}
-		return nil, storage.ErrOriginalNotFound
+		return nil, storage.ErrFileNotFound
 	}
 	reader := &chunkReader{rows: rows}
 	if err := rows.Scan(&reader.chunk); err != nil {

@@ -11,13 +11,15 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// RecordingRegistry хранит встречи и задачи обработки в PostgreSQL.
-type RecordingRegistry struct{ db *sql.DB }
+// MetadataStore хранит встречи и задачи обработки в PostgreSQL.
+type MetadataStore struct{ db *sql.DB }
 
-func NewRecordingRegistry(db *sql.DB) *RecordingRegistry { return &RecordingRegistry{db: db} }
+var _ storage.MetadataStore = (*MetadataStore)(nil)
+
+func NewMetadataStore(db *sql.DB) *MetadataStore { return &MetadataStore{db: db} }
 
 // Register одной транзакцией создаёт встречу и её задачу. Повтор возвращает прежний ID.
-func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRegistration) (int64, error) {
+func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistration) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("не задан пул соединений PostgreSQL")
 	}
@@ -47,7 +49,7 @@ func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRe
 			FROM meetings WHERE owner_id = $1 AND namespace = $2 AND delivery_hash = $3`
 		err = tx.QueryRowContext(ctx, find, r.OwnerID, r.Namespace, deliveryHash, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
 		if err == nil && !matches {
-			return 0, storage.ErrOriginalConflict
+			return 0, storage.ErrFileConflict
 		}
 	case err == nil:
 		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, $2)", id, meetings.StateCreated)
@@ -61,9 +63,9 @@ func (s *RecordingRegistry) Register(ctx context.Context, r meetings.RecordingRe
 	return id, nil
 }
 
-// Original возвращает ссылку на оригинал только владельцу и в активном наборе данных.
-func (s *RecordingRegistry) Original(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.OriginalKey, error) {
-	var key storage.OriginalKey
+// FileKey возвращает ключ файла только владельцу и в активном наборе данных.
+func (s *MetadataStore) FileKey(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.FileKey, error) {
+	var key storage.FileKey
 	if s == nil || s.db == nil {
 		return key, errors.New("не задан пул соединений PostgreSQL")
 	}
@@ -71,7 +73,7 @@ func (s *RecordingRegistry) Original(ctx context.Context, namespace string, owne
 	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1 AND owner_id = $2 AND namespace = $3`,
 		meetingID, ownerID, namespace).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return key, storage.ErrOriginalNotFound
+		return key, storage.ErrFileNotFound
 	}
 	if err != nil {
 		return key, err

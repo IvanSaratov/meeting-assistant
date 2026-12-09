@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 type failedTaskConn struct {
@@ -56,7 +56,7 @@ func TestRegistrationRollsBackOnTaskFailure(t *testing.T) {
 	conn := &failedTaskConn{failure: errors.New("создание задачи прервано")}
 	db := sql.OpenDB(connectorFunc(func(context.Context) (driver.Conn, error) { return conn, nil }))
 	defer db.Close()
-	id, err := NewRecordingRegistry(db).Register(context.Background(), meetings.RecordingRegistration{
+	id, err := NewMetadataStore(db).Register(context.Background(), storage.RecordingRegistration{
 		Namespace: "test", OwnerID: 1, DeliveryKey: "event", Format: "wav", Size: 42,
 	})
 	if id != 0 || !errors.Is(err, conn.failure) || !conn.meetingInserted || !conn.rolledBack || conn.committed {

@@ -18,24 +18,24 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// OriginalStore публикует неизменяемые объекты в одном бакете.
-type OriginalStore struct {
+// FileStore публикует неизменяемые объекты в одном бакете.
+type FileStore struct {
 	client *awss3.Client
 	bucket string
 }
 
-var _ storage.OriginalStore = (*OriginalStore)(nil)
+var _ storage.FileStore = (*FileStore)(nil)
 
-// NewOriginalStore принимает настроенный клиент и имя существующего бакета.
-func NewOriginalStore(client *awss3.Client, bucket string) (*OriginalStore, error) {
+// NewFileStore принимает настроенный клиент и имя существующего бакета.
+func NewFileStore(client *awss3.Client, bucket string) (*FileStore, error) {
 	if client == nil || strings.TrimSpace(bucket) == "" {
 		return nil, errors.New("требуются клиент S3 и бакет для оригиналов")
 	}
-	return &OriginalStore{client: client, bucket: bucket}, nil
+	return &FileStore{client: client, bucket: bucket}, nil
 }
 
 // Put создаёт объект условным запросом и проверяет уже сохранённые байты при повторе.
-func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
+func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
 	_, err := s.client.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket:         aws.String(s.bucket),
 		Key:            aws.String(key.String()),
@@ -52,7 +52,7 @@ func (s *OriginalStore) Put(ctx context.Context, key storage.OriginalKey, src io
 	return s.checkExisting(ctx, key, size, digest)
 }
 
-func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalKey, size int64, digest [sha256.Size]byte) error {
+func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, size int64, digest [sha256.Size]byte) error {
 	head, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{
 		Bucket:       aws.String(s.bucket),
 		Key:          aws.String(key.String()),
@@ -62,7 +62,7 @@ func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalK
 		return err
 	}
 	if head.ContentLength != nil && *head.ContentLength != size {
-		return storage.ErrOriginalConflict
+		return storage.ErrFileConflict
 	}
 	if head.ChecksumType != types.ChecksumTypeComposite && head.ChecksumSHA256 != nil {
 		sum, err := base64.StdEncoding.DecodeString(*head.ChecksumSHA256)
@@ -70,7 +70,7 @@ func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalK
 			if bytes.Equal(sum, digest[:]) {
 				return nil
 			}
-			return storage.ErrOriginalConflict
+			return storage.ErrFileConflict
 		}
 	}
 	// У объектов из совместимых хранилищ полная контрольная сумма бывает недоступна.
@@ -84,13 +84,13 @@ func (s *OriginalStore) checkExisting(ctx context.Context, key storage.OriginalK
 		return err
 	}
 	if !bytes.Equal(hash.Sum(nil), digest[:]) {
-		return storage.ErrOriginalConflict
+		return storage.ErrFileConflict
 	}
 	return nil
 }
 
 // Open открывает поток исходных байтов. Вызывающий код закрывает его после чтения.
-func (s *OriginalStore) Open(ctx context.Context, key storage.OriginalKey) (io.ReadCloser, error) {
+func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key.String()),
@@ -98,7 +98,7 @@ func (s *OriginalStore) Open(ctx context.Context, key storage.OriginalKey) (io.R
 	if err != nil {
 		switch errorCode(err) {
 		case "NoSuchKey", "NotFound":
-			return nil, storage.ErrOriginalNotFound
+			return nil, storage.ErrFileNotFound
 		}
 		return nil, err
 	}

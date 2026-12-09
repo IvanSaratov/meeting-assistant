@@ -14,14 +14,14 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 )
 
-func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
+func TestConcurrentPutKeepsWinningFileAcrossReopen(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "originals")
-	store, err := disk.NewOriginalStore(dir)
+	store, err := disk.NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	key := storage.OriginalKey{1}
+	key := storage.FileKey{1}
 	type result struct {
 		body string
 		err  error
@@ -41,7 +41,7 @@ func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
 	for i := range got {
 		got[i] = <-results
 	}
-	reopened, err := disk.NewOriginalStore(dir)
+	reopened, err := disk.NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestConcurrentPutKeepsWinningOriginalAcrossReopen(t *testing.T) {
 	for _, result := range got {
 		var want error
 		if result.body != string(saved) {
-			want = storage.ErrOriginalConflict
+			want = storage.ErrFileConflict
 		}
 		if !errors.Is(result.err, want) {
 			t.Errorf("Put(%q) = %v, want %v", result.body, result.err, want)
@@ -83,15 +83,15 @@ func (s failingSource) Seek(offset int64, whence int) (int64, error) {
 
 func TestFailedWriteNeverPublishesPrefix(t *testing.T) {
 	dir := t.TempDir()
-	store, err := disk.NewOriginalStore(dir)
+	store, err := disk.NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	key := storage.OriginalKey{2}
+	key := storage.FileKey{2}
 	sourceErr := errors.New("source disconnected")
 	src := failingSource{strings.NewReader("a"), func() error {
-		if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
+		if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
 			t.Errorf("Open during Put = %v", err)
 		}
 		return sourceErr
@@ -100,7 +100,7 @@ func TestFailedWriteNeverPublishesPrefix(t *testing.T) {
 	if !errors.Is(err, sourceErr) {
 		t.Fatalf("Put = %v, want source error", err)
 	}
-	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
 		t.Errorf("Open after failure = %v", err)
 	}
 	files, err := os.ReadDir(dir)

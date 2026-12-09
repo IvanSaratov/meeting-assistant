@@ -20,31 +20,12 @@ var (
 	ErrUnsupportedFormat = audio.ErrUnsupported
 )
 
-// RecordingRegistration связывает полностью сохранённую запись с отправкой владельца.
-type RecordingRegistration struct {
-	Namespace   string
-	OwnerID     int64
-	DeliveryKey string
-	Key         storage.OriginalKey
-	SHA256      [sha256.Size]byte
-	Size        int64
-	Format      string
-}
-
-// RecordingRegistry хранит встречи, их владельцев и задачи обработки.
-type RecordingRegistry interface {
-	// Register атомарно создаёт встречу и задачу created. Повтор возвращает прежний ID.
-	Register(ctx context.Context, recording RecordingRegistration) (int64, error)
-	// Original ищет ссылку только в указанном наборе данных и у указанного владельца.
-	Original(ctx context.Context, namespace string, ownerID, meetingID int64) (storage.OriginalKey, error)
-}
-
-// RecordingConfig задаёт одно активное хранилище для приёма встреч.
+// RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
 type RecordingConfig struct {
 	// Namespace — постоянное имя набора данных. При переходе на новое хранилище укажите новое имя.
 	Namespace string
-	Originals storage.OriginalStore
-	Registry  RecordingRegistry
+	Files     storage.FileStore
+	Metadata  storage.MetadataStore
 	// MaxBytes ограничивает размер одного оригинала. Нулевое значение выбирает 5 МиБ.
 	MaxBytes int64
 	// TempDir задаёт каталог для подготовки входного потока. По умолчанию используется системный.
@@ -53,8 +34,8 @@ type RecordingConfig struct {
 
 // NewRecordingService создаёт сервис для работы с профилями и готовыми записями.
 func NewRecordingService(users UserStore, config RecordingConfig) (*Service, error) {
-	if users == nil || config.Originals == nil || config.Registry == nil {
-		return nil, errors.New("требуются хранилища пользователей, оригиналов и встреч")
+	if users == nil || config.Files == nil || config.Metadata == nil {
+		return nil, errors.New("требуются хранилища пользователей, файлов и метаданных")
 	}
 	if strings.TrimSpace(config.Namespace) == "" || !utf8.ValidString(config.Namespace) || strings.ContainsRune(config.Namespace, 0) {
 		return nil, errors.New("требуется имя набора данных в UTF-8 без нулевых символов")
@@ -88,9 +69,9 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	defer os.Remove(file.Name())
 	defer file.Close()
 
-	r := RecordingRegistration{
+	r := storage.RecordingRegistration{
 		Namespace: s.recordings.Namespace, OwnerID: user.ID, DeliveryKey: deliveryKey,
-		Key: originalKey(s.recordings.Namespace, owner, deliveryKey),
+		Key: fileKey(s.recordings.Namespace, owner, deliveryKey),
 	}
 	r.Size, r.SHA256, err = copyRecording(ctx, src, file, s.recordings.MaxBytes)
 	if err != nil {
@@ -99,12 +80,12 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	r.Format, err = audio.Detect(file, r.Size)
 	if errors.Is(err, ErrUnsupportedFormat) {
 		// Ключ мог занять корректный оригинал ещё до сбоя регистрации встречи.
-		original, openErr := s.recordings.Originals.Open(ctx, r.Key)
+		original, openErr := s.recordings.Files.Open(ctx, r.Key)
 		switch {
 		case openErr == nil:
 			original.Close()
-			return 0, storage.ErrOriginalConflict
-		case !errors.Is(openErr, storage.ErrOriginalNotFound):
+			return 0, storage.ErrFileConflict
+		case !errors.Is(openErr, storage.ErrFileNotFound):
 			return 0, errors.Join(err, openErr)
 		}
 	}
@@ -117,18 +98,18 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	if err := s.recordings.Originals.Put(ctx, r.Key, file, r.Size, r.SHA256); err != nil {
+	if err := s.recordings.Files.Put(ctx, r.Key, file, r.Size, r.SHA256); err != nil {
 		return 0, fmt.Errorf("сохранить оригинал: %w", err)
 	}
-	id, err := s.recordings.Registry.Register(ctx, r)
+	id, err := s.recordings.Metadata.Register(ctx, r)
 	if err != nil {
 		return 0, fmt.Errorf("зарегистрировать встречу: %w", err)
 	}
 	return id, nil
 }
 
-// OpenOriginal открывает оригинал встречи владельца. Поток закрывает вызывающий код.
-func (s *Service) OpenOriginal(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
+// OpenRecording открывает оригинал встречи владельца. Поток закрывает вызывающий код.
+func (s *Service) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
 	if s.recordings == nil {
 		return nil, errors.New("приём записей не настроен")
 	}
@@ -136,14 +117,14 @@ func (s *Service) OpenOriginal(ctx context.Context, owner Identity, meetingID in
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.recordings.Registry.Original(ctx, s.recordings.Namespace, user.ID, meetingID)
+	key, err := s.recordings.Metadata.FileKey(ctx, s.recordings.Namespace, user.ID, meetingID)
 	if err != nil {
 		return nil, err
 	}
-	return s.recordings.Originals.Open(ctx, key)
+	return s.recordings.Files.Open(ctx, key)
 }
 
-func originalKey(namespace string, owner Identity, deliveryKey string) storage.OriginalKey {
+func fileKey(namespace string, owner Identity, deliveryKey string) storage.FileKey {
 	hash := sha256.New()
 	for _, field := range []string{namespace, owner.Source, owner.ExternalID, deliveryKey} {
 		var length [8]byte
@@ -151,7 +132,7 @@ func originalKey(namespace string, owner Identity, deliveryKey string) storage.O
 		hash.Write(length[:])
 		io.WriteString(hash, field)
 	}
-	var key storage.OriginalKey
+	var key storage.FileKey
 	hash.Sum(key[:0])
 	return key
 }

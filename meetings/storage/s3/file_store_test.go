@@ -23,7 +23,7 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-func testStore(t *testing.T, handler http.HandlerFunc) *s3.OriginalStore {
+func testStore(t *testing.T, handler http.HandlerFunc) *s3.FileStore {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -35,7 +35,7 @@ func testStore(t *testing.T, handler http.HandlerFunc) *s3.OriginalStore {
 		HTTPClient:   server.Client(),
 		Retryer:      retry.NewStandard(func(o *retry.StandardOptions) { o.MaxBackoff = time.Millisecond }),
 	})
-	store, err := s3.NewOriginalStore(client, "originals")
+	store, err := s3.NewFileStore(client, "originals")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func s3Error(w http.ResponseWriter, status int, code string) {
 	fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", code)
 }
 
-func put(store *s3.OriginalStore, key storage.OriginalKey, body string) error {
+func put(store *s3.FileStore, key storage.FileKey, body string) error {
 	return store.Put(context.Background(), key, strings.NewReader(body), int64(len(body)), sha256.Sum256([]byte(body)))
 }
 
@@ -57,7 +57,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 	var saved []byte
 	var checksum string
 	first := true
-	key := storage.OriginalKey{0xab}
+	key := storage.FileKey{0xab}
 	store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -106,7 +106,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrOriginalNotFound) {
+	if _, err := store.Open(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
 		t.Fatalf("Open missing key = %v", err)
 	}
 	start := make(chan struct{})
@@ -123,7 +123,7 @@ func TestConcurrentConditionalPutAndOpen(t *testing.T) {
 			t.Errorf("Put = %v", err)
 		}
 	}
-	if err := put(store, key, "xyz"); !errors.Is(err, storage.ErrOriginalConflict) {
+	if err := put(store, key, "xyz"); !errors.Is(err, storage.ErrFileConflict) {
 		t.Errorf("different bytes = %v", err)
 	}
 	r, err := store.Open(ctx, key)
@@ -154,10 +154,10 @@ func TestDuplicateHashesBytesWhenFullChecksumUnavailable(t *testing.T) {
 					io.WriteString(w, "abc")
 				}
 			})
-			if err := put(store, storage.OriginalKey{1}, "abc"); err != nil {
+			if err := put(store, storage.FileKey{1}, "abc"); err != nil {
 				t.Error(err)
 			}
-			if err := put(store, storage.OriginalKey{1}, "xyz"); !errors.Is(err, storage.ErrOriginalConflict) {
+			if err := put(store, storage.FileKey{1}, "xyz"); !errors.Is(err, storage.ErrFileConflict) {
 				t.Errorf("different bytes = %v", err)
 			}
 		})
@@ -177,7 +177,7 @@ func TestS3ServiceErrorsPropagate(t *testing.T) {
 					w.Header().Set("Content-Length", "3")
 				}
 			})
-			err := put(store, storage.OriginalKey{1}, "abc")
+			err := put(store, storage.FileKey{1}, "abc")
 			var apiErr smithy.APIError
 			if !errors.As(err, &apiErr) || (apiErr.ErrorCode() != "AccessDenied" && apiErr.ErrorCode() != "Forbidden") {
 				t.Fatalf("want SDK service error, got %v", err)
