@@ -78,6 +78,11 @@ func (s *MetadataStore) FileKey(ctx context.Context, namespace string, ownerID, 
 	if err != nil {
 		return key, err
 	}
+	return decodeFileKey(raw)
+}
+
+func decodeFileKey(raw []byte) (storage.FileKey, error) {
+	var key storage.FileKey
 	if len(raw) != len(key) {
 		return key, errors.New("некорректная длина ключа оригинала в PostgreSQL")
 	}
