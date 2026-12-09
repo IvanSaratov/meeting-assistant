@@ -3,7 +3,23 @@ package storage
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
+	"time"
 )
+
+// ErrMeetingNotFound означает, что встреча недоступна владельцу в выбранном наборе данных.
+var ErrMeetingNotFound = errors.New("встреча не найдена")
+
+// StatusRecord содержит сохранённое состояние обработки и даты встречи.
+type StatusRecord struct {
+	MeetingID int64
+	State     string
+	CreatedAt time.Time
+	// StateChangedAt может быть нулевым для задач, созданных до учёта времени переходов.
+	StateChangedAt time.Time
+	// ErrorMessage содержит причину сбоя для владельца только в состоянии failed.
+	ErrorMessage string
+}
 
 // RecordingRegistration связывает полностью сохранённую запись с отправкой владельца.
 type RecordingRegistration struct {
