@@ -75,6 +75,45 @@ func TestServiceStatus(t *testing.T) {
 	}
 }
 
+func TestServiceStatusReflectsNewlyClaimedMeeting(t *testing.T) {
+	const ownerID, firstID, secondID, thirdID int64 = 12, 41, 42, 43
+	owner := meetings.Identity{Source: "vk", ExternalID: "17"}
+	created := time.Unix(1000, 0).UTC()
+	started := created.Add(time.Minute)
+	later := started.Add(time.Minute)
+	records := map[int64]storage.StatusRecord{
+		firstID:  {MeetingID: firstID, State: "processing", CreatedAt: created, StateChangedAt: started},
+		secondID: {MeetingID: secondID, State: "processing", CreatedAt: created, StateChangedAt: started},
+		thirdID:  {MeetingID: thirdID, State: "created", CreatedAt: created, StateChangedAt: created},
+	}
+	users := userStoreFunc(func(context.Context, meetings.Identity) (meetings.User, error) {
+		return meetings.User{ID: ownerID, Identity: owner}, nil
+	})
+	metadata := statusMetadata{read: func(_ context.Context, namespace string, userID, id int64) (storage.StatusRecord, error) {
+		record, ok := records[id]
+		if !ok || namespace != "work" || userID != ownerID {
+			return storage.StatusRecord{}, storage.ErrMeetingNotFound
+		}
+		return record, nil
+	}}
+	service := newStatusService(t, "work", users, metadata)
+	check := func(id int64, state meetings.TaskState, changedAt time.Time) {
+		t.Helper()
+		got, err := service.Status(context.Background(), owner, id)
+		want := meetings.MeetingStatus{MeetingID: id, State: state, CreatedAt: created, StateChangedAt: changedAt}
+		if err != nil || got != want {
+			t.Fatalf("встреча %d: получили %+v, ошибка %v; ожидали %+v", id, got, err, want)
+		}
+	}
+
+	check(firstID, meetings.StateProcessing, started)
+	check(secondID, meetings.StateProcessing, started)
+	check(thirdID, meetings.StateCreated, created)
+
+	records[thirdID] = storage.StatusRecord{MeetingID: thirdID, State: "processing", CreatedAt: created, StateChangedAt: later}
+	check(thirdID, meetings.StateProcessing, later)
+}
+
 func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	ctx := context.Background()
 	owner := meetings.Identity{Source: "vk", ExternalID: "42"}
