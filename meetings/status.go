@@ -26,6 +26,7 @@ type MeetingStatus struct {
 	State     TaskState
 	CreatedAt time.Time
 	// StateChangedAt при создании равно CreatedAt и обновляется при смене состояния.
+	// Нулевое значение означает, что время перехода старой задачи неизвестно.
 	StateChangedAt time.Time
 	// ErrorMessage содержит понятную владельцу причину сбоя при StateFailed, иначе пусто.
 	ErrorMessage string
