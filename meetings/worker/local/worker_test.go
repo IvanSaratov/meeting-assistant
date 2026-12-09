@@ -3,7 +3,6 @@ package local_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,10 +12,10 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
-type queueFunc func(context.Context, string) (worker.Task, bool, error)
+type queueFunc func(context.Context) (worker.Task, bool, error)
 
-func (f queueFunc) Claim(ctx context.Context, namespace string) (worker.Task, bool, error) {
-	return f(ctx, namespace)
+func (f queueFunc) Claim(ctx context.Context) (worker.Task, bool, error) {
+	return f(ctx)
 }
 
 func receive[T any](t *testing.T, ch <-chan T) T {
@@ -49,10 +48,7 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 		{MeetingID: 30, FileKey: storage.FileKey{3}},
 	}
 	var claims, finished atomic.Int32
-	queue := queueFunc(func(_ context.Context, ns string) (worker.Task, bool, error) {
-		if ns != "team" {
-			return worker.Task{}, false, fmt.Errorf("неверный набор данных %q", ns)
-		}
+	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		n := claims.Add(1)
 		if n > int32(len(tasks)) {
 			return worker.Task{}, false, nil
@@ -74,7 +70,7 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	cancel, done := startWorker(t, queue, handle, local.Config{Namespace: "team", Concurrency: 2})
+	cancel, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
 	first, second := receive(t, started), receive(t, started)
 	if first.MeetingID > second.MeetingID {
 		first, second = second, first
@@ -99,7 +95,7 @@ func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 	const interval = 20 * time.Millisecond
 	task := worker.Task{MeetingID: 7, FileKey: storage.FileKey{9}}
 	var firstPoll time.Time
-	queue := queueFunc(func(context.Context, string) (worker.Task, bool, error) {
+	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		if firstPoll.IsZero() {
 			firstPoll = time.Now()
 			return worker.Task{}, false, nil
@@ -114,7 +110,7 @@ func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 		started <- task
 		<-ctx.Done()
 		return ctx.Err()
-	}, local.Config{Namespace: "team", Concurrency: 1, PollInterval: interval})
+	}, local.Config{Concurrency: 1, PollInterval: interval})
 	if got := receive(t, started); got != task {
 		t.Errorf("после пустой очереди получена задача %+v", got)
 	}
@@ -127,7 +123,7 @@ func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
 	polled := make(chan struct{}, 1)
 	var polls atomic.Int32
-	queue := queueFunc(func(context.Context, string) (worker.Task, bool, error) {
+	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		if polls.Add(1) == 1 {
 			polled <- struct{}{}
 		}
@@ -136,7 +132,7 @@ func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
 	cancel, done := startWorker(t, queue, func(context.Context, worker.Task) error {
 		t.Error("вызван исполнитель для пустой очереди")
 		return nil
-	}, local.Config{Namespace: "team", Concurrency: 3, PollInterval: time.Hour})
+	}, local.Config{Concurrency: 3, PollInterval: time.Hour})
 	receive(t, polled)
 	cancel()
 	if err := receive(t, done); !errors.Is(err, context.Canceled) {

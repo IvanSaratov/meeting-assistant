@@ -37,7 +37,6 @@ type claimRows struct{ userRows }
 func (*claimRows) Columns() []string { return []string{"meeting_id", "original_key"} }
 
 func TestPostgresClaim(t *testing.T) {
-	const namespace = "team-west"
 	task := worker.Task{MeetingID: 73, FileKey: storage.FileKey{0: 0x11, 31: 0xff}}
 	valid := []driver.Value{task.MeetingID, task.FileKey[:]}
 	failure := errors.New("ошибка драйвера")
@@ -69,17 +68,17 @@ func TestPostgresClaim(t *testing.T) {
 				if sqlCtx.Value(contextKey{}) != t.Name() {
 					t.Error("контекст не дошёл до запроса")
 				}
-				if len(args) != 3 || args[0].Value != namespace || args[1].Value != "created" || args[2].Value != "processing" {
-					t.Errorf("неверные область и переход состояния: %v", args)
+				if len(args) != 2 || args[0].Value != "created" || args[1].Value != "processing" {
+					t.Errorf("неверный переход состояния: %v", args)
 				}
 				query = strings.Join(strings.Fields(strings.ToLower(query)), " ")
 				query = strings.ReplaceAll(query, " as ", " ")
 				for _, fragment := range []string{
 					"from processing_tasks t join meetings m on m.id = t.meeting_id",
-					"where m.namespace = $1 and t.state = $2",
+					"where t.state = $1",
 					"order by t.created_at, t.meeting_id limit 1",
 					"for update of t skip locked",
-					"update processing_tasks t set state = $3 from candidate",
+					"update processing_tasks t set state = $2 from candidate",
 					"where t.meeting_id = candidate.meeting_id",
 					"returning t.meeting_id, candidate.original_key",
 				} {
@@ -99,7 +98,7 @@ func TestPostgresClaim(t *testing.T) {
 				return conn, nil
 			}))
 			defer db.Close()
-			got, ok, err := NewMetadataStore(db).Claim(ctx, namespace)
+			got, ok, err := NewMetadataStore(db).Claim(ctx)
 			wantCommit := tc.row != nil && !tc.badRow && tc.queryErr == nil
 			wantOK := wantCommit && tc.commitErr == nil
 			wantTask := worker.Task{}

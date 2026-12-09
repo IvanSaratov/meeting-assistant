@@ -18,11 +18,11 @@ func startRun(w worker.Worker, ctx context.Context) <-chan error {
 }
 
 func TestNewWorkerConfiguration(t *testing.T) {
-	empty := queueFunc(func(context.Context, string) (worker.Task, bool, error) {
+	empty := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		return worker.Task{}, false, nil
 	})
 	handle := func(context.Context, worker.Task) error { return nil }
-	valid := local.Config{Namespace: "work"}
+	valid := local.Config{}
 	if w, err := local.NewWorker(empty, handle, valid); w == nil || err != nil {
 		t.Fatalf("параметры по умолчанию: воркер %v, ошибка %v", w, err)
 	}
@@ -34,11 +34,8 @@ func TestNewWorkerConfiguration(t *testing.T) {
 	}{
 		{"missing_queue", valid, nil, handle},
 		{"missing_handler", valid, empty, nil},
-		{"blank_namespace", local.Config{Namespace: "  "}, empty, handle},
-		{"nul_in_namespace", local.Config{Namespace: "a\x00b"}, empty, handle},
-		{"invalid_utf8", local.Config{Namespace: "\xff"}, empty, handle},
-		{"negative_limit", local.Config{Namespace: "work", Concurrency: -1}, empty, handle},
-		{"negative_interval", local.Config{Namespace: "work", PollInterval: -1}, empty, handle},
+		{"negative_limit", local.Config{Concurrency: -1}, empty, handle},
+		{"negative_interval", local.Config{PollInterval: -1}, empty, handle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := local.NewWorker(tc.queue, tc.handle, tc.cfg)
@@ -57,7 +54,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 			releaseHandler := sync.OnceFunc(func() { close(release) })
 			defer releaseHandler()
 			var claims atomic.Int32
-			queue := queueFunc(func(ctx context.Context, _ string) (worker.Task, bool, error) {
+			queue := queueFunc(func(ctx context.Context) (worker.Task, bool, error) {
 				n := claims.Add(1)
 				if n == 1 {
 					return worker.Task{MeetingID: 1}, true, nil
@@ -82,7 +79,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 				<-release
 				return ctx.Err()
 			}
-			_, done := startWorker(t, queue, handle, local.Config{Namespace: "work", Concurrency: 2})
+			_, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
 			receive(t, stopping)
 			select {
 			case err := <-done:
@@ -103,7 +100,7 @@ func TestRunRejectsConcurrentStartAndAllowsRestart(t *testing.T) {
 	entered := make(chan struct{})
 	failure := errors.New("повторный запуск дошёл до очереди")
 	var calls atomic.Int32
-	queue := queueFunc(func(ctx context.Context, _ string) (worker.Task, bool, error) {
+	queue := queueFunc(func(ctx context.Context) (worker.Task, bool, error) {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-ctx.Done()
@@ -111,7 +108,7 @@ func TestRunRejectsConcurrentStartAndAllowsRestart(t *testing.T) {
 		}
 		return worker.Task{}, false, failure
 	})
-	w, err := local.NewWorker(queue, func(context.Context, worker.Task) error { return nil }, local.Config{Namespace: "work"})
+	w, err := local.NewWorker(queue, func(context.Context, worker.Task) error { return nil }, local.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +130,7 @@ func TestRunDeliversClaimCompletedDuringCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	task := worker.Task{MeetingID: 42}
-	queue := queueFunc(func(context.Context, string) (worker.Task, bool, error) {
+	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		cancel(errors.New("приложение останавливается"))
 		return task, true, nil
 	})
@@ -145,7 +142,7 @@ func TestRunDeliversClaimCompletedDuringCancellation(t *testing.T) {
 		called <- got
 		return ctx.Err()
 	}
-	w, err := local.NewWorker(queue, handle, local.Config{Namespace: "work"})
+	w, err := local.NewWorker(queue, handle, local.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

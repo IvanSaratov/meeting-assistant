@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/internal/audio"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -22,11 +21,10 @@ var (
 )
 
 // RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
+// При замене Files перенесите оригиналы с сохранением ключей или подключите пустые Files и Metadata.
 type RecordingConfig struct {
-	// Namespace — постоянное имя набора данных. При переходе на новое хранилище укажите новое имя.
-	Namespace string
-	Files     storage.FileStore
-	Metadata  storage.MetadataStore
+	Files    storage.FileStore
+	Metadata storage.MetadataStore
 	// MaxBytes ограничивает размер одного оригинала. Нулевое значение выбирает 5 МиБ.
 	MaxBytes int64
 	// TempDir задаёт каталог для подготовки входного потока. По умолчанию используется системный.
@@ -37,9 +35,6 @@ type RecordingConfig struct {
 func NewRecordingService(users UserStore, config RecordingConfig) (*Service, error) {
 	if users == nil || config.Files == nil || config.Metadata == nil {
 		return nil, errors.New("требуются хранилища пользователей, файлов и метаданных")
-	}
-	if strings.TrimSpace(config.Namespace) == "" || !utf8.ValidString(config.Namespace) || strings.ContainsRune(config.Namespace, 0) {
-		return nil, errors.New("требуется имя набора данных в UTF-8 без нулевых символов")
 	}
 	if config.MaxBytes < 0 {
 		return nil, errors.New("отрицательный лимит размера записи")
@@ -71,8 +66,7 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	defer file.Close()
 
 	r := storage.RecordingRegistration{
-		Namespace: s.recordings.Namespace, OwnerID: user.ID, DeliveryKey: deliveryKey,
-		Key: fileKey(s.recordings.Namespace, owner, deliveryKey),
+		OwnerID: user.ID, DeliveryKey: deliveryKey, Key: fileKey(owner, deliveryKey),
 	}
 	r.Size, r.SHA256, err = copyRecording(ctx, src, file, s.recordings.MaxBytes)
 	if err != nil {
@@ -118,16 +112,16 @@ func (s *Service) OpenRecording(ctx context.Context, owner Identity, meetingID i
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.recordings.Metadata.FileKey(ctx, s.recordings.Namespace, user.ID, meetingID)
+	key, err := s.recordings.Metadata.FileKey(ctx, user.ID, meetingID)
 	if err != nil {
 		return nil, err
 	}
 	return s.recordings.Files.Open(ctx, key)
 }
 
-func fileKey(namespace string, owner Identity, deliveryKey string) storage.FileKey {
+func fileKey(owner Identity, deliveryKey string) storage.FileKey {
 	hash := sha256.New()
-	for _, field := range []string{namespace, owner.Source, owner.ExternalID, deliveryKey} {
+	for _, field := range []string{owner.Source, owner.ExternalID, deliveryKey} {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
 		hash.Write(length[:])

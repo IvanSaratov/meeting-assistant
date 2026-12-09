@@ -4,17 +4,14 @@ package local
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
-// Config задаёт область очереди и настройки пула одного воркера.
+// Config задаёт настройки пула одного воркера.
 type Config struct {
-	Namespace string
 	// Concurrency ограничивает число одновременно обрабатываемых встреч. По умолчанию одна.
 	Concurrency int
 	// PollInterval задаёт паузу после пустого ответа очереди. По умолчанию одна секунда.
@@ -38,9 +35,6 @@ var _ worker.Worker = (*Worker)(nil)
 func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task) error, cfg Config) (*Worker, error) {
 	if queue == nil || handle == nil {
 		return nil, errors.New("требуются очередь и функция обработки задачи")
-	}
-	if strings.TrimSpace(cfg.Namespace) == "" || !utf8.ValidString(cfg.Namespace) || strings.ContainsRune(cfg.Namespace, 0) {
-		return nil, errors.New("требуется имя набора данных в UTF-8 без нулевых символов")
 	}
 	if cfg.Concurrency < 0 || cfg.PollInterval < 0 {
 		return nil, errors.New("лимит параллелизма и интервал опроса должны быть неотрицательными")
@@ -108,7 +102,7 @@ func (w *Worker) work(ctx context.Context, pollTurn chan struct{}) error {
 
 func (w *Worker) next(ctx context.Context) (worker.Task, error) {
 	for ctx.Err() == nil {
-		task, ok, err := w.queue.Claim(ctx, w.config.Namespace)
+		task, ok, err := w.queue.Claim(ctx)
 		if err != nil || ok {
 			return task, err
 		}

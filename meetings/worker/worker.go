@@ -22,9 +22,9 @@ type Task struct {
 
 // TaskQueue выдаёт задачи, сохранённые при регистрации встреч.
 type TaskQueue interface {
-	// Claim атомарно переводит одну задачу из created в processing в указанном
-	// наборе данных и возвращает её с ok == true. При одновременных вызовах
+	// Claim атомарно переводит одну задачу из created в processing
+	// и возвращает её с ok == true. При одновременных вызовах
 	// эту задачу получит только один исполнитель. Если ожидающих задач нет,
 	// возвращает Task{}, false, nil. При ошибке ok == false.
-	Claim(ctx context.Context, namespace string) (task Task, ok bool, err error)
+	Claim(ctx context.Context) (task Task, ok bool, err error)
 }

@@ -20,14 +20,13 @@ func (*statusRows) Columns() []string {
 
 func TestPostgresMeetingStatus(t *testing.T) {
 	const meetingID, ownerID int64 = 41, 12
-	const namespace = "team"
 	created := time.Unix(1000, 0).UTC()
 	changed := created.Add(time.Minute)
 	read := func(t *testing.T, row []driver.Value, queryErr error) (storage.StatusRecord, error) {
 		t.Helper()
 		const wantQuery = `SELECT m.id, t.state, m.created_at, t.state_changed_at, t.error_message
 			FROM meetings m JOIN processing_tasks t ON t.meeting_id = m.id
-			WHERE m.id = $1 AND m.owner_id = $2 AND m.namespace = $3`
+			WHERE m.id = $1 AND m.owner_id = $2`
 		normalize := func(s string) string {
 			s = strings.Join(strings.Fields(strings.ToLower(s)), " ")
 			return strings.ReplaceAll(strings.TrimSuffix(s, ";"), " as ", " ")
@@ -40,7 +39,7 @@ func TestPostgresMeetingStatus(t *testing.T) {
 			if normalize(query) != normalize(wantQuery) {
 				t.Fatalf("запрос статуса: %s", query)
 			}
-			if len(args) != 3 || args[0].Value != meetingID || args[1].Value != ownerID || args[2].Value != namespace {
+			if len(args) != 2 || args[0].Value != meetingID || args[1].Value != ownerID {
 				t.Fatalf("область поиска: %v", args)
 			}
 			if sqlCtx.Value(contextKey{}) != t.Name() {
@@ -53,7 +52,7 @@ func TestPostgresMeetingStatus(t *testing.T) {
 		}}
 		db := sql.OpenDB(connectorFunc(func(context.Context) (driver.Conn, error) { return conn, nil }))
 		defer db.Close()
-		rec, err := NewMetadataStore(db).Status(ctx, namespace, ownerID, meetingID)
+		rec, err := NewMetadataStore(db).Status(ctx, ownerID, meetingID)
 		if calls != 1 {
 			t.Fatalf("ожидался один запрос, получено %d", calls)
 		}
