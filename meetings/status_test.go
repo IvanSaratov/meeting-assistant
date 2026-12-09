@@ -20,10 +20,10 @@ func (m statusMetadata) Status(ctx context.Context, namespace string, ownerID, m
 	return m.read(ctx, namespace, ownerID, meetingID)
 }
 
-func newStatusService(t *testing.T, users meetings.UserStore, metadata statusMetadata) *meetings.Service {
+func newStatusService(t *testing.T, namespace string, users meetings.UserStore, metadata statusMetadata) *meetings.Service {
 	t.Helper()
 	service, err := meetings.NewRecordingService(users, meetings.RecordingConfig{
-		Namespace: "work", Files: struct{ storage.FileStore }{}, Metadata: metadata,
+		Namespace: namespace, Files: struct{ storage.FileStore }{}, Metadata: metadata,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -67,11 +67,69 @@ func TestServiceStatus(t *testing.T) {
 					StateChangedAt: tc.want.StateChangedAt, ErrorMessage: tc.want.ErrorMessage,
 				}, tc.err
 			}}
-			got, err := newStatusService(t, users, metadata).Status(ctx, owner, meetingID)
+			got, err := newStatusService(t, "work", users, metadata).Status(ctx, owner, meetingID)
 			if got != tc.want || !errors.Is(err, tc.err) || calls != 1 {
 				t.Fatalf("получено %+v, ошибка %v, запросов %d; ожидалось %+v, %v", got, err, calls, tc.want, tc.err)
 			}
 		})
+	}
+}
+
+func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
+	ctx := context.Background()
+	owner := meetings.Identity{Source: "vk", ExternalID: "42"}
+	other := meetings.Identity{Source: "telegram", ExternalID: "42"}
+	ids := map[meetings.Identity]int64{owner: 12, other: 13}
+	users := userStoreFunc(func(_ context.Context, identity meetings.Identity) (meetings.User, error) {
+		id, ok := ids[identity]
+		if !ok {
+			t.Fatalf("неизвестный владелец: %+v", identity)
+		}
+		return meetings.User{ID: id, Identity: identity}, nil
+	})
+	const meetingID int64 = 41
+	created := time.Unix(1000, 0).UTC()
+	record := storage.StatusRecord{
+		MeetingID: meetingID, State: "failed", CreatedAt: created,
+		StateChangedAt: created.Add(time.Minute), ErrorMessage: "Сбой распознавания",
+	}
+	reads := 0
+	metadata := statusMetadata{read: func(_ context.Context, namespace string, ownerID, id int64) (storage.StatusRecord, error) {
+		reads++
+		if namespace == "work" && ownerID == ids[owner] && id == meetingID {
+			return record, nil
+		}
+		return storage.StatusRecord{}, storage.ErrMeetingNotFound
+	}}
+	work := newStatusService(t, "work", users, metadata)
+	archive := newStatusService(t, "archive", users, metadata)
+	first, err := work.Status(ctx, owner, meetingID)
+	if err != nil || first.MeetingID != meetingID {
+		t.Fatalf("первое чтение: %+v, ошибка %v", first, err)
+	}
+	for _, tc := range []struct {
+		name    string
+		service *meetings.Service
+		owner   meetings.Identity
+		id      int64
+	}{
+		{"other_owner", work, other, meetingID},
+		{"missing_meeting", work, owner, meetingID + 1},
+		{"other_namespace", archive, owner, meetingID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.service.Status(ctx, tc.owner, tc.id)
+			if got != (meetings.MeetingStatus{}) || !errors.Is(err, storage.ErrMeetingNotFound) {
+				t.Fatalf("ожидалась недоступная встреча, получено %+v, ошибка %v", got, err)
+			}
+		})
+	}
+	again, err := work.Status(ctx, owner, meetingID)
+	if err != nil || again != first {
+		t.Fatalf("повторное чтение: %+v, ошибка %v; при первом чтении %+v", again, err, first)
+	}
+	if reads != 5 {
+		t.Fatalf("ожидалось пять запросов метаданных, получено %d", reads)
 	}
 }
 
@@ -102,7 +160,7 @@ func TestServiceStatusRequiresOwnerAndConfiguration(t *testing.T) {
 			})
 			service := meetings.NewService(users)
 			if tc.configured {
-				service = newStatusService(t, users, statusMetadata{})
+				service = newStatusService(t, "work", users, statusMetadata{})
 			}
 			got, err := service.Status(tc.ctx, tc.owner, 41)
 			if got != (meetings.MeetingStatus{}) || err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
