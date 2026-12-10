@@ -24,7 +24,7 @@ var _ storage.FileStore = (*FileStore)(nil)
 // Файловая система должна поддерживать жёсткие ссылки и синхронизацию каталога.
 func NewFileStore(dir string) (*FileStore, error) {
 	if dir == "" {
-		return nil, errors.New("не задан каталог оригиналов")
+		return nil, errors.New("recording directory is required")
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -83,7 +83,7 @@ func copyVerified(dst io.Writer, src io.Reader, size int64, digest [sha256.Size]
 		return err
 	}
 	if n != size || !bytes.Equal(hash.Sum(nil), digest[:]) {
-		return errors.New("исходный файл изменился при записи")
+		return errors.New("source file changed during write")
 	}
 	return nil
 }

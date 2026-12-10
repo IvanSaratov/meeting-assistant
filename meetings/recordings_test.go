@@ -40,7 +40,7 @@ func (files memoryFiles) Put(_ context.Context, key storage.FileKey, src io.Read
 		return err
 	}
 	if int64(len(body)) != size || sha256.Sum256(body) != digest {
-		return errors.New("переданные размер и SHA-256 не совпадают с содержимым")
+		return errors.New("content does not match the supplied size or SHA-256 hash")
 	}
 	if existing, ok := files[key]; ok && !bytes.Equal(existing, body) {
 		return storage.ErrFileConflict
@@ -64,7 +64,7 @@ type registrationProbe struct {
 	registered            []storage.RecordingRegistration
 }
 
-var lostReply = errors.New("потерян ответ базы")
+var lostReply = errors.New("database response lost")
 
 func (r *registrationProbe) Register(_ context.Context, in storage.RecordingRegistration) (int64, error) {
 	r.calls++
@@ -96,7 +96,7 @@ func (r *registrationProbe) FileKey(_ context.Context, ownerID, id int64) (stora
 }
 
 func (*registrationProbe) Status(context.Context, int64, int64) (storage.StatusRecord, error) {
-	return storage.StatusRecord{}, errors.New("неожиданный запрос статуса при проверке приёма записи")
+	return storage.StatusRecord{}, errors.New("unexpected status lookup during recording upload")
 }
 
 func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.RecordingService {
@@ -236,7 +236,7 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
 	const limit = 5 << 20
 	exact := sampleWAV(limit)
-	broken := errors.New("обрыв загрузки")
+	broken := errors.New("upload interrupted")
 	for _, tc := range []struct {
 		body io.Reader
 		want error

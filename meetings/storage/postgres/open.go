@@ -19,19 +19,19 @@ const connectTimeout = 5 * time.Second
 // Open открывает пул соединений и проверяет доступ к базе. Пул закрывает вызывающий код.
 func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	if strings.TrimSpace(dsn) == "" {
-		return nil, errors.New("не задан адрес PostgreSQL")
+		return nil, errors.New("PostgreSQL address is required")
 	}
 	cfg, err := pq.NewConfig(dsn)
 	if err != nil {
 		// Ошибка разбора может содержать пароль из адреса.
-		return nil, errors.New("некорректные параметры подключения к PostgreSQL")
+		return nil, errors.New("invalid PostgreSQL connection parameters")
 	}
 	if cfg.ConnectTimeout <= 0 || cfg.ConnectTimeout > connectTimeout {
 		cfg.ConnectTimeout = connectTimeout
 	}
 	connector, err := pq.NewConnectorConfig(cfg)
 	if err != nil {
-		return nil, errors.New("не удалось настроить драйвер PostgreSQL")
+		return nil, errors.New("failed to configure the PostgreSQL driver")
 	}
 	return openPool(ctx, connector)
 }
@@ -73,5 +73,5 @@ func openPool(ctx context.Context, connector driver.Connector) (*sql.DB, error) 
 	if errors.As(err, &serverErr) {
 		return nil, fmt.Errorf("PostgreSQL отклонил подключение (SQLSTATE %s)", serverErr.Code)
 	}
-	return nil, errors.New("не удалось подключиться к PostgreSQL")
+	return nil, errors.New("failed to connect to PostgreSQL")
 }

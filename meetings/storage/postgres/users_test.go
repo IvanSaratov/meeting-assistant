@@ -45,7 +45,7 @@ func TestGetOrCreateUserQueries(t *testing.T) {
 	identity := meetings.Identity{Source: "telegram", ExternalID: "0042"}
 	want := meetings.User{ID: 17, Identity: identity, CreatedAt: time.Unix(1234, 0).UTC()}
 	row := []driver.Value{want.ID, identity.Source, identity.ExternalID, want.CreatedAt}
-	failure := errors.New("хранилище недоступно")
+	failure := errors.New("storage unavailable")
 	type reply struct {
 		query string
 		row   []driver.Value

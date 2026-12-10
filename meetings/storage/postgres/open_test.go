@@ -44,7 +44,7 @@ func TestOpenPoolReturnsReadyConnection(t *testing.T) {
 	conn := &stubConn{}
 	db, err := openPool(context.Background(), connectorFunc(func(ctx context.Context) (driver.Conn, error) {
 		if _, ok := ctx.Deadline(); !ok {
-			return nil, errors.New("ожидался срок подключения")
+			return nil, errors.New("expected a connection deadline")
 		}
 		return conn, nil
 	}))
@@ -66,7 +66,7 @@ func TestOpenPoolHidesDriverErrors(t *testing.T) {
 		failure error
 		want    string
 	}{
-		{"unavailable", errors.New(secret), "не удалось подключиться"},
+		{"unavailable", errors.New(secret), "failed to connect to PostgreSQL"},
 		{"rejected", &pq.Error{Code: "28P01", Message: secret}, "28P01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestOpenPoolStopsWaitingOnDeadline(t *testing.T) {
 	defer close(release)
 	connector := connectorFunc(func(context.Context) (driver.Conn, error) {
 		<-release
-		return nil, errors.New("проверка завершена")
+		return nil, errors.New("check complete")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()

@@ -37,7 +37,7 @@ func TestServiceStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	created := time.Unix(1000, 0).UTC()
-	failure := errors.New("ошибка хранилища")
+	failure := errors.New("storage error")
 	for _, tc := range []struct {
 		name string
 		want meetings.MeetingStatus
@@ -179,7 +179,7 @@ func TestServiceStatusRequiresOwner(t *testing.T) {
 	ctx := context.Background()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	profileErr := errors.New("ошибка профиля")
+	profileErr := errors.New("profile lookup failed")
 	for _, tc := range []struct {
 		name       string
 		ctx        context.Context

@@ -83,7 +83,7 @@ func TestRegistrationCreatesMeetingAndTask(t *testing.T) {
 		wantID  int64
 	}{
 		{"created_before_worker_starts", nil, 17},
-		{"rollback_on_task_failure", errors.New("создание задачи прервано"), 0},
+		{"rollback_on_task_failure", errors.New("task creation interrupted"), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			meetings, tasks := 0, 0

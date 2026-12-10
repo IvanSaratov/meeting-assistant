@@ -15,7 +15,7 @@ var _ worker.TaskQueue = (*MetadataStore)(nil)
 // Задачи, заблокированные другим обработчиком, пропускаются.
 func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	if s == nil || s.db == nil {
-		return worker.Task{}, false, errors.New("не задан пул соединений PostgreSQL")
+		return worker.Task{}, false, errors.New("PostgreSQL connection pool is not configured")
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {

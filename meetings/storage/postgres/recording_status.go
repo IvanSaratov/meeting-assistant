@@ -12,7 +12,7 @@ import (
 // Status возвращает состояние обработки встречи её владельцу.
 func (s *MetadataStore) Status(ctx context.Context, ownerID, meetingID int64) (storage.StatusRecord, error) {
 	if s == nil || s.db == nil {
-		return storage.StatusRecord{}, errors.New("не задан пул соединений PostgreSQL")
+		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
 	}
 	const query = `SELECT m.id, t.state, m.created_at, t.state_changed_at, t.error_message
 		FROM meetings AS m

@@ -37,7 +37,7 @@ func TestCopyVerified(t *testing.T) {
 }
 
 func TestCopyVerifiedPropagatesReadFailure(t *testing.T) {
-	want := errors.New("обрыв источника")
+	want := errors.New("source stream interrupted")
 	src := io.MultiReader(strings.NewReader("a"), iotest.ErrReader(want))
 	if err := copyVerified(io.Discard, src, 3, sha256.Sum256([]byte("abc"))); !errors.Is(err, want) {
 		t.Fatalf("ожидалась ошибка источника, получено %v", err)

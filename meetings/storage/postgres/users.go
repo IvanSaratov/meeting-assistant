@@ -21,7 +21,7 @@ func NewUserStore(db *sql.DB) *UserStore {
 // GetOrCreateUser находит профиль или создаёт его при первом обращении.
 func (s *UserStore) GetOrCreateUser(ctx context.Context, identity meetings.Identity) (meetings.User, error) {
 	if s == nil || s.db == nil {
-		return meetings.User{}, errors.New("не задан пул соединений PostgreSQL")
+		return meetings.User{}, errors.New("PostgreSQL connection pool is not configured")
 	}
 	const insert = `INSERT INTO users (source, external_id) VALUES ($1, $2)
 		ON CONFLICT (source, external_id) DO NOTHING

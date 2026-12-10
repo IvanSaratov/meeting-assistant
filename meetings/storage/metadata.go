@@ -8,7 +8,7 @@ import (
 )
 
 // ErrMeetingNotFound означает, что встреча отсутствует или недоступна владельцу.
-var ErrMeetingNotFound = errors.New("встреча не найдена")
+var ErrMeetingNotFound = errors.New("meeting not found")
 
 // StatusRecord содержит сохранённое состояние обработки и даты встречи.
 type StatusRecord struct {

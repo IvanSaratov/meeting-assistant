@@ -60,7 +60,7 @@ func TestGetOrCreateUserRejectsInvalidIdentityBeforeStorage(t *testing.T) {
 }
 
 func TestGetOrCreateUserPreservesStorageError(t *testing.T) {
-	cause := errors.New("хранилище недоступно")
+	cause := errors.New("storage unavailable")
 	store := userStoreFunc(func(context.Context, meetings.Identity) (meetings.User, error) {
 		return meetings.User{}, cause
 	})

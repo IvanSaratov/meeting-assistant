@@ -20,7 +20,7 @@ func NewMetadataStore(db *sql.DB) *MetadataStore { return &MetadataStore{db: db}
 // Register одной транзакцией создаёт встречу и её задачу. Повтор возвращает прежний ID.
 func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistration) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, errors.New("не задан пул соединений PostgreSQL")
+		return 0, errors.New("PostgreSQL connection pool is not configured")
 	}
 	deliveryHash := sha256.Sum256([]byte(r.DeliveryKey))
 
@@ -60,7 +60,7 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 func (s *MetadataStore) FileKey(ctx context.Context, ownerID, meetingID int64) (storage.FileKey, error) {
 	var key storage.FileKey
 	if s == nil || s.db == nil {
-		return key, errors.New("не задан пул соединений PostgreSQL")
+		return key, errors.New("PostgreSQL connection pool is not configured")
 	}
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1 AND owner_id = $2`,
@@ -77,7 +77,7 @@ func (s *MetadataStore) FileKey(ctx context.Context, ownerID, meetingID int64) (
 func decodeFileKey(raw []byte) (storage.FileKey, error) {
 	var key storage.FileKey
 	if len(raw) != len(key) {
-		return key, errors.New("некорректная длина ключа оригинала в PostgreSQL")
+		return key, errors.New("invalid original recording key length in PostgreSQL")
 	}
 	copy(key[:], raw)
 	return key, nil

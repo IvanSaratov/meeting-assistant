@@ -35,7 +35,7 @@ var _ storage.FileStore = (*FileStore)(nil)
 // NewFileStore принимает настроенный клиент и имя существующего бакета.
 func NewFileStore(client *awss3.Client, bucket string) (*FileStore, error) {
 	if client == nil || strings.TrimSpace(bucket) == "" {
-		return nil, errors.New("требуются клиент S3 и бакет для оригиналов")
+		return nil, errors.New("S3 client and bucket are required")
 	}
 	return &FileStore{client: client, bucket: bucket}, nil
 }

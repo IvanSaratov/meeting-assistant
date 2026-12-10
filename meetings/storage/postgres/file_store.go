@@ -21,7 +21,7 @@ func NewFileStore(db *sql.DB) *FileStore { return &FileStore{db: db} }
 
 func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [32]byte) error {
 	if s == nil || s.db == nil {
-		return errors.New("не задан пул соединений PostgreSQL")
+		return errors.New("PostgreSQL connection pool is not configured")
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -67,7 +67,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 			break
 		}
 		if int64(len(chunk)) > size-written {
-			return errors.New("размер оригинала превышает объявленный")
+			return errors.New("original recording exceeds the declared size")
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO recording_original_chunks (original_key, part, payload) VALUES ($1, $2, $3)`,
 			key[:], part, chunk)
@@ -82,14 +82,14 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		}
 	}
 	if written != size || !bytes.Equal(hash.Sum(nil), digest[:]) {
-		return errors.New("размер или контрольная сумма оригинала изменились")
+		return errors.New("original recording size or checksum changed")
 	}
 	return tx.Commit()
 }
 
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("не задан пул соединений PostgreSQL")
+		return nil, errors.New("PostgreSQL connection pool is not configured")
 	}
 	const query = `SELECT c.payload FROM recording_originals o
 		LEFT JOIN recording_original_chunks c ON c.original_key = o.original_key

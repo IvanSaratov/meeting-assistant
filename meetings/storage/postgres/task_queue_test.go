@@ -39,7 +39,7 @@ func (*claimRows) Columns() []string { return []string{"meeting_id", "original_k
 func TestPostgresClaim(t *testing.T) {
 	task := worker.Task{MeetingID: 73, FileKey: storage.FileKey{0: 0x11, 31: 0xff}}
 	valid := []driver.Value{task.MeetingID, task.FileKey[:]}
-	failure := errors.New("ошибка драйвера")
+	failure := errors.New("driver error")
 	for _, tc := range []struct {
 		name                string
 		row                 []driver.Value
@@ -93,7 +93,7 @@ func TestPostgresClaim(t *testing.T) {
 			}
 			db := sql.OpenDB(connectorFunc(func(context.Context) (driver.Conn, error) {
 				if conn.inTx {
-					return nil, errors.New("вместо открытой транзакции запрошено второе соединение")
+					return nil, errors.New("requested a second connection instead of using the open transaction")
 				}
 				return conn, nil
 			}))

@@ -87,7 +87,7 @@ func TestPostgresMeetingStatus(t *testing.T) {
 		})
 	}
 
-	failure := errors.New("ошибка драйвера")
+	failure := errors.New("driver error")
 	for _, tc := range []struct {
 		name     string
 		queryErr error

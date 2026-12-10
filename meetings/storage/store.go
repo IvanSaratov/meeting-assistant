@@ -11,9 +11,9 @@ import (
 
 var (
 	// ErrFileConflict означает, что ключ уже занят другим содержимым.
-	ErrFileConflict = errors.New("под ключом отправки уже сохранён другой оригинал")
+	ErrFileConflict = errors.New("delivery key already refers to a different file")
 	// ErrFileNotFound означает, что оригинал по этому ключу отсутствует.
-	ErrFileNotFound = errors.New("оригинал не найден")
+	ErrFileNotFound = errors.New("original recording not found")
 )
 
 // FileKey адресует файл одной отправки одного владельца.

@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	ErrRecordingTooLarge = errors.New("запись превышает лимит размера")
+	ErrRecordingTooLarge = errors.New("recording exceeds the size limit")
 	ErrUnsupportedFormat = audio.ErrUnsupported
 )
 
@@ -39,10 +39,10 @@ type RecordingService struct {
 // NewRecordingService создаёт сервис для работы с профилями и готовыми записями.
 func NewRecordingService(users UserStore, config RecordingConfig) (*RecordingService, error) {
 	if users == nil || config.Files == nil || config.Metadata == nil {
-		return nil, errors.New("требуются хранилища пользователей, файлов и метаданных")
+		return nil, errors.New("user, file, and metadata stores are required")
 	}
 	if config.MaxBytes < 0 {
-		return nil, errors.New("отрицательный лимит размера записи")
+		return nil, errors.New("recording size limit must be non-negative")
 	}
 	if config.MaxBytes == 0 {
 		config.MaxBytes = 5 << 20
@@ -59,7 +59,7 @@ func (s *RecordingService) GetOrCreateUser(ctx context.Context, identity Identit
 // Клиент повторяет ту же отправку с тем же ключом и полным содержимым файла.
 func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
-		return 0, errors.New("требуются ключ отправки и поток записи")
+		return 0, errors.New("delivery key and recording stream are required")
 	}
 	user, err := s.GetOrCreateUser(ctx, owner)
 	if err != nil {

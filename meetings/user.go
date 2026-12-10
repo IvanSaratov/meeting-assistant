@@ -9,7 +9,7 @@ import (
 )
 
 // ErrInvalidIdentity означает, что не указан источник или внешний ID.
-var ErrInvalidIdentity = errors.New("некорректный идентификатор пользователя")
+var ErrInvalidIdentity = errors.New("invalid user identity")
 
 // Identity содержит внешний ID, который уже проверило приложение.
 type Identity struct {
@@ -42,7 +42,7 @@ func (s *Service) GetOrCreateUser(ctx context.Context, identity Identity) (User,
 		return User{}, err
 	}
 	if s.users == nil {
-		return User{}, errors.New("не задано хранилище пользователей")
+		return User{}, errors.New("user store is not configured")
 	}
 	user, err := s.users.GetOrCreateUser(ctx, identity)
 	if err != nil {
