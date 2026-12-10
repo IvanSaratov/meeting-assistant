@@ -15,9 +15,8 @@ import (
 )
 
 var (
-	ErrRecordingTooLarge       = errors.New("запись превышает лимит размера")
-	ErrUnsupportedFormat       = audio.ErrUnsupported
-	errRecordingsNotConfigured = errors.New("приём записей не настроен")
+	ErrRecordingTooLarge = errors.New("запись превышает лимит размера")
+	ErrUnsupportedFormat = audio.ErrUnsupported
 )
 
 // RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
@@ -31,8 +30,14 @@ type RecordingConfig struct {
 	TempDir string
 }
 
+// RecordingService управляет записями встреч и профилями владельцев.
+type RecordingService struct {
+	profiles Service
+	config   RecordingConfig
+}
+
 // NewRecordingService создаёт сервис для работы с профилями и готовыми записями.
-func NewRecordingService(users UserStore, config RecordingConfig) (*Service, error) {
+func NewRecordingService(users UserStore, config RecordingConfig) (*RecordingService, error) {
 	if users == nil || config.Files == nil || config.Metadata == nil {
 		return nil, errors.New("требуются хранилища пользователей, файлов и метаданных")
 	}
@@ -42,15 +47,17 @@ func NewRecordingService(users UserStore, config RecordingConfig) (*Service, err
 	if config.MaxBytes == 0 {
 		config.MaxBytes = 5 << 20
 	}
-	return &Service{users: users, recordings: &config}, nil
+	return &RecordingService{profiles: Service{users: users}, config: config}, nil
+}
+
+// GetOrCreateUser находит профиль владельца или создаёт его при первом обращении.
+func (s *RecordingService) GetOrCreateUser(ctx context.Context, identity Identity) (User, error) {
+	return s.profiles.GetOrCreateUser(ctx, identity)
 }
 
 // AcceptRecording сохраняет оригинал и регистрирует встречу с задачей обработки.
 // Клиент повторяет ту же отправку с тем же ключом и полным содержимым файла.
-func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
-	if s.recordings == nil {
-		return 0, errRecordingsNotConfigured
-	}
+func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("требуются ключ отправки и поток записи")
 	}
@@ -58,7 +65,7 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	if err != nil {
 		return 0, err
 	}
-	file, err := os.CreateTemp(s.recordings.TempDir, "meeting-recording-*")
+	file, err := os.CreateTemp(s.config.TempDir, "meeting-recording-*")
 	if err != nil {
 		return 0, fmt.Errorf("подготовка оригинала: %w", err)
 	}
@@ -68,14 +75,14 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	r := storage.RecordingRegistration{
 		OwnerID: user.ID, DeliveryKey: deliveryKey, Key: fileKey(owner, deliveryKey),
 	}
-	r.Size, r.SHA256, err = copyRecording(ctx, src, file, s.recordings.MaxBytes)
+	r.Size, r.SHA256, err = copyRecording(ctx, src, file, s.config.MaxBytes)
 	if err != nil {
 		return 0, err
 	}
 	r.Format, err = audio.Detect(file, r.Size)
 	if errors.Is(err, ErrUnsupportedFormat) {
 		// Ключ мог занять корректный оригинал ещё до сбоя регистрации встречи.
-		original, openErr := s.recordings.Files.Open(ctx, r.Key)
+		original, openErr := s.config.Files.Open(ctx, r.Key)
 		switch {
 		case openErr == nil:
 			original.Close()
@@ -93,10 +100,10 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	if err := s.recordings.Files.Put(ctx, r.Key, file, r.Size, r.SHA256); err != nil {
+	if err := s.config.Files.Put(ctx, r.Key, file, r.Size, r.SHA256); err != nil {
 		return 0, fmt.Errorf("сохранить оригинал: %w", err)
 	}
-	id, err := s.recordings.Metadata.Register(ctx, r)
+	id, err := s.config.Metadata.Register(ctx, r)
 	if err != nil {
 		return 0, fmt.Errorf("зарегистрировать встречу: %w", err)
 	}
@@ -104,19 +111,16 @@ func (s *Service) AcceptRecording(ctx context.Context, owner Identity, deliveryK
 }
 
 // OpenRecording открывает оригинал встречи владельца. Поток закрывает вызывающий код.
-func (s *Service) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
-	if s.recordings == nil {
-		return nil, errRecordingsNotConfigured
-	}
+func (s *RecordingService) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
 	user, err := s.GetOrCreateUser(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.recordings.Metadata.FileKey(ctx, user.ID, meetingID)
+	key, err := s.config.Metadata.FileKey(ctx, user.ID, meetingID)
 	if err != nil {
 		return nil, err
 	}
-	return s.recordings.Files.Open(ctx, key)
+	return s.config.Files.Open(ctx, key)
 }
 
 func fileKey(owner Identity, deliveryKey string) storage.FileKey {

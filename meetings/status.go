@@ -38,15 +38,12 @@ type MeetingStatus struct {
 // Status возвращает текущий статус встречи владельца.
 // При первом обращении создаётся профиль. Для чужого или отсутствующего ID
 // метод возвращает storage.ErrMeetingNotFound.
-func (s *Service) Status(ctx context.Context, owner Identity, meetingID int64) (MeetingStatus, error) {
-	if s.recordings == nil {
-		return MeetingStatus{}, errRecordingsNotConfigured
-	}
+func (s *RecordingService) Status(ctx context.Context, owner Identity, meetingID int64) (MeetingStatus, error) {
 	user, err := s.GetOrCreateUser(ctx, owner)
 	if err != nil {
 		return MeetingStatus{}, err
 	}
-	record, err := s.recordings.Metadata.Status(ctx, user.ID, meetingID)
+	record, err := s.config.Metadata.Status(ctx, user.ID, meetingID)
 	if err != nil {
 		return MeetingStatus{}, err
 	}

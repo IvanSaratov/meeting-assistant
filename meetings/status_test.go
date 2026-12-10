@@ -20,7 +20,7 @@ func (m statusMetadata) Status(ctx context.Context, ownerID, meetingID int64) (s
 	return m.read(ctx, ownerID, meetingID)
 }
 
-func newStatusService(t *testing.T, users meetings.UserStore, metadata statusMetadata) *meetings.Service {
+func newStatusService(t *testing.T, users meetings.UserStore, metadata statusMetadata) *meetings.RecordingService {
 	t.Helper()
 	service, err := meetings.NewRecordingService(users, meetings.RecordingConfig{
 		Files: struct{ storage.FileStore }{}, Metadata: metadata,
@@ -150,7 +150,7 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
-		service *meetings.Service
+		service *meetings.RecordingService
 		owner   meetings.Identity
 		id      int64
 	}{
@@ -174,7 +174,7 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	}
 }
 
-func TestServiceStatusRequiresOwnerAndConfiguration(t *testing.T) {
+func TestServiceStatusRequiresOwner(t *testing.T) {
 	owner := meetings.Identity{Source: "cli", ExternalID: "42"}
 	ctx := context.Background()
 	canceled, cancel := context.WithCancel(ctx)
@@ -184,14 +184,12 @@ func TestServiceStatusRequiresOwnerAndConfiguration(t *testing.T) {
 		name       string
 		ctx        context.Context
 		owner      meetings.Identity
-		configured bool
 		wantErr    error
 		wantLookup bool
 	}{
-		{"profile_only_service", ctx, owner, false, nil, false},
-		{"invalid_owner", ctx, meetings.Identity{}, true, meetings.ErrInvalidIdentity, false},
-		{"canceled", canceled, owner, true, context.Canceled, false},
-		{"profile_error", ctx, owner, true, profileErr, true},
+		{"invalid_owner", ctx, meetings.Identity{}, meetings.ErrInvalidIdentity, false},
+		{"canceled", canceled, owner, context.Canceled, false},
+		{"profile_error", ctx, owner, profileErr, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookedUp := false
@@ -199,12 +197,9 @@ func TestServiceStatusRequiresOwnerAndConfiguration(t *testing.T) {
 				lookedUp = true
 				return meetings.User{}, profileErr
 			})
-			service := meetings.NewService(users)
-			if tc.configured {
-				service = newStatusService(t, users, statusMetadata{})
-			}
+			service := newStatusService(t, users, statusMetadata{})
 			got, err := service.Status(tc.ctx, tc.owner, 41)
-			if got != (meetings.MeetingStatus{}) || err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+			if got != (meetings.MeetingStatus{}) || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("получено %+v, ошибка %v; ожидалась ошибка %v", got, err, tc.wantErr)
 			}
 			if lookedUp != tc.wantLookup {

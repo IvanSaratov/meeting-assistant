@@ -1,9 +1,8 @@
 package meetings
 
-// Service управляет встречами и профилями пользователей.
+// Service управляет профилями пользователей.
 type Service struct {
-	users      UserStore
-	recordings *RecordingConfig
+	users UserStore
 }
 
 // NewService создаёт сервис с хранилищем пользователей.

@@ -99,7 +99,7 @@ func (*registrationProbe) Status(context.Context, int64, int64) (storage.StatusR
 	return storage.StatusRecord{}, errors.New("неожиданный запрос статуса при проверке приёма записи")
 }
 
-func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Service {
+func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.RecordingService {
 	t.Helper()
 	users := userStoreFunc(func(ctx context.Context, identity meetings.Identity) (meetings.User, error) {
 		id := int64(11)
