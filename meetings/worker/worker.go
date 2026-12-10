@@ -1,4 +1,3 @@
-// Package worker определяет интерфейсы фоновой обработки встреч.
 package worker
 
 import (
@@ -7,10 +6,9 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// Worker обрабатывает задачи в фоне. Приложение само запускает Run.
+// Worker обрабатывает задачи в фоне.
 type Worker interface {
-	// Run работает до отмены контекста или ошибки. При отмене прекращает брать
-	// задачи и возвращает ctx.Err() после остановки своих исполнителей.
+	// Run работает до отмены контекста или ошибки.
 	Run(ctx context.Context) error
 }
 
@@ -22,9 +20,8 @@ type Task struct {
 
 // TaskQueue выдаёт задачи, сохранённые при регистрации встреч.
 type TaskQueue interface {
-	// Claim атомарно переводит одну задачу из created в processing
-	// и возвращает её с ok == true. При одновременных вызовах
-	// эту задачу получит только один исполнитель. Если ожидающих задач нет,
-	// возвращает Task{}, false, nil. При ошибке ok == false.
+	// Claim должен атомарно переводить одну задачу из created в processing
+	// и возвращает её статус. При одновременных вызовах
+	// эту задачу получит только один исполнитель.
 	Claim(ctx context.Context) (task Task, ok bool, err error)
 }

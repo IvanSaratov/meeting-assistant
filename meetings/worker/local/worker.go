@@ -1,4 +1,3 @@
-// Package local выполняет задачи встреч в процессе приложения.
 package local
 
 import (
@@ -12,9 +11,9 @@ import (
 
 // Config задаёт настройки пула одного воркера.
 type Config struct {
-	// Concurrency ограничивает число одновременно обрабатываемых встреч. По умолчанию одна.
+	// Concurrency ограничивает число одновременно обрабатываемых встреч.
 	Concurrency int
-	// PollInterval задаёт паузу после пустого ответа очереди. По умолчанию одна секунда.
+	// PollInterval задаёт паузу после пустого ответа очереди.
 	PollInterval time.Duration
 }
 
@@ -31,17 +30,18 @@ var _ worker.Worker = (*Worker)(nil)
 // NewWorker принимает очередь и обработчик. Каждая выданная задача передаётся
 // обработчику, даже если во время выдачи был отменён контекст.
 // Обработчик может вызываться параллельно и сам сохраняет результат задачи.
-// Возвращённая им ошибка останавливает Run.
 func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task) error, cfg Config) (*Worker, error) {
 	if queue == nil || handle == nil {
-		return nil, errors.New("требуются очередь и функция обработки задачи")
+		return nil, errors.New("task queue and handler are required")
 	}
 	if cfg.Concurrency < 0 || cfg.PollInterval < 0 {
-		return nil, errors.New("лимит параллелизма и интервал опроса должны быть неотрицательными")
+		return nil, errors.New("concurrency and poll interval must be non-negative")
 	}
+	// По умолчанию
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = 1
 	}
+	// По умолчанию
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = time.Second
 	}
@@ -49,16 +49,16 @@ func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task)
 }
 
 // Run блокируется до остановки всех исполнителей. Отмена контекста или ошибка
-// очереди либо обработчика отменяет контекст пула. После выхода Run можно вызвать снова.
+// очереди либо обработчика отменяет контекст пула.
 func (w *Worker) Run(ctx context.Context) error {
 	if w == nil || w.queue == nil {
-		return errors.New("локальный воркер не настроен")
+		return errors.New("local worker is not configured")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !w.running.TryLock() {
-		return errors.New("локальный воркер уже запущен")
+		return errors.New("local worker is already running")
 	}
 	defer w.running.Unlock()
 
