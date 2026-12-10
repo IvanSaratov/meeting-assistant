@@ -1,4 +1,3 @@
-// Пакет postgres подключает библиотеку к PostgreSQL.
 package postgres
 
 import (

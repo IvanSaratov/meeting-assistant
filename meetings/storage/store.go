@@ -1,4 +1,3 @@
-// Package storage определяет интерфейсы хранения файлов и метаданных встреч.
 package storage
 
 import (
@@ -28,6 +27,5 @@ type FileStore interface {
 	// Одновременный повтор с теми же байтами успешен, с другими даёт ErrFileConflict.
 	Put(ctx context.Context, key FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error
 	// Open открывает оригинал для чтения или возвращает ErrFileNotFound.
-	// Поток закрывает вызывающий код.
 	Open(ctx context.Context, key FileKey) (io.ReadCloser, error)
 }

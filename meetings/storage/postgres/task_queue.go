@@ -11,8 +11,7 @@ import (
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
 
-// Claim выдаёт самую старую доступную задачу.
-// Задачи, заблокированные другим обработчиком, пропускаются.
+// Claim берёт старейшую задачу, пропуская задачи, занятые другими воркерами.
 func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	if s == nil || s.db == nil {
 		return worker.Task{}, false, errors.New("PostgreSQL connection pool is not configured")

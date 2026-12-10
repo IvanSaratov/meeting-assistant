@@ -36,9 +36,7 @@ type MetadataStore interface {
 	// Register атомарно создаёт встречу и задачу created. Повтор той же отправки возвращает прежний ID.
 	Register(ctx context.Context, recording RecordingRegistration) (int64, error)
 	// FileKey возвращает ключ файла встречи владельца.
-	// Для отсутствующей или недоступной владельцу встречи возвращается ErrFileNotFound.
 	FileKey(ctx context.Context, ownerID, meetingID int64) (FileKey, error)
 	// Status читает статус встречи владельца.
-	// Для чужой или отсутствующей встречи возвращается ErrMeetingNotFound.
 	Status(ctx context.Context, ownerID, meetingID int64) (StatusRecord, error)
 }

@@ -39,6 +39,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		return err
 	}
 	if inserted == 0 {
+		// При повторной отправке сверяем уже сохранённый оригинал.
 		var matches bool
 		err := tx.QueryRowContext(ctx, `SELECT sha256 = $2 AND size_bytes = $3 FROM recording_originals WHERE original_key = $1`,
 			key[:], digest[:], size).Scan(&matches)

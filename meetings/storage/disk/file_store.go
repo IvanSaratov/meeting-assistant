@@ -1,4 +1,3 @@
-// Пакет disk хранит оригиналы записей в выделенном каталоге.
 package disk
 
 import (
@@ -104,7 +103,7 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, dige
 	return nil
 }
 
-// Open открывает оригинал с начала. Вызывающий код закрывает файл.
+// Open открывает оригинал с начала.
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
