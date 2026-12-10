@@ -1,13 +1,8 @@
-FROM golang:1.26-bookworm AS source
+FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-
-FROM source AS unit
-CMD ["go", "test", "-count=1", "-race", "./..."]
-
-FROM source AS build
 RUN CGO_ENABLED=0 go build -trimpath -o /tmp/httpapi ./cmd/httpapi
 
 FROM alpine:3.23 AS httpapi

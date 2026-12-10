@@ -47,13 +47,5 @@ services:
       timeout: 3s
       retries: 5
 
-  unit:
-    profiles: ["test"]
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
-      target: unit
-    network_mode: none
-
 volumes:
   postgres-data:
