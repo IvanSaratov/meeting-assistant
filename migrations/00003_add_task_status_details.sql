@@ -3,7 +3,7 @@ ALTER TABLE processing_tasks
     ADD COLUMN state_changed_at timestamptz,
     ADD COLUMN error_message text;
 
--- До этой миграции время переходов не записывалось. Для created известна точная дата.
+-- У старых задач время смены статуса известно только для created.
 UPDATE processing_tasks SET state_changed_at = created_at WHERE state = 'created';
 
 -- +goose StatementBegin
@@ -22,6 +22,7 @@ END;
 $$;
 -- +goose StatementEnd
 
+-- После создания задачи время меняется только при смене статуса.
 CREATE TRIGGER processing_tasks_state_changed_at
     BEFORE INSERT OR UPDATE OF state, state_changed_at ON processing_tasks
     FOR EACH ROW EXECUTE FUNCTION set_task_state_changed_at();
