@@ -39,8 +39,14 @@ func serve(ctx context.Context, listener net.Listener) error {
 	if ctx.Err() != nil {
 		return listener.Close()
 	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok\n"))
+	})
 	server := &http.Server{
-		Handler:           newHandler(),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -51,10 +57,11 @@ func serve(ctx context.Context, listener net.Listener) error {
 	case err := <-serveErr:
 		return err
 	case <-ctx.Done():
+		// Исходный контекст уже отменён. Даём активным запросам до пяти секунд.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		shutdownErr := server.Shutdown(shutdownCtx)
-		// При ранней отмене слушатель закрывает сама Serve перед выходом.
+		// Ждём закрытия слушателя, даже если отмена пришла при запуске.
 		err := <-serveErr
 		if errors.Is(err, http.ErrServerClosed) {
 			return shutdownErr
