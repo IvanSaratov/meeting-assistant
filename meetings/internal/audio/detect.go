@@ -1,4 +1,3 @@
-// Package audio определяет формат загруженной записи по содержимому.
 package audio
 
 import (
@@ -7,10 +6,10 @@ import (
 	"io"
 )
 
-var ErrUnsupported = errors.New("неподдерживаемый или повреждённый формат аудио")
+var ErrUnsupported = errors.New("unsupported audio format")
 
 // Detect определяет формат файла по заголовкам контейнера и кодека.
-// Для проверки используются только структура и метаданные, без декодирования записи.
+// Для проверки используются только структура и метаданные.
 func Detect(src io.ReaderAt, size int64) (string, error) {
 	f := file{src: src, size: size}
 	h := f.read(0, 12)
@@ -21,12 +20,10 @@ func Detect(src io.ReaderAt, size int64) (string, error) {
 				return "wav", nil
 			}
 		case string(h[:4]) == "OggS":
-			f.sequential = true
 			if f.opus() {
 				return "ogg/opus", nil
 			}
 		case string(h[:3]) == "ID3" || h[0] == 0xff:
-			f.sequential = true
 			if f.mp3() {
 				return "mp3", nil
 			}
@@ -43,48 +40,30 @@ func Detect(src io.ReaderAt, size int64) (string, error) {
 }
 
 type file struct {
-	src        io.ReaderAt
-	size       int64
-	reads      int
-	err        error
-	sequential bool
-	window     []byte
-	windowOff  int64
+	src   io.ReaderAt
+	size  int64
+	reads int
+	err   error
 }
 
-// Ограничение числа чтений удерживает стоимость разбора даже при длинной
-// последовательности пустых блоков или страниц с метаданными.
+// Ограничиваем число чтений для файлов с большим количеством блоков метаданных.
 func (f *file) read(off int64, size int) []byte {
-	if f.src == nil || off < 0 || off > f.size || int64(size) > f.size-off || f.err != nil {
+	if f.src == nil || f.err != nil || f.reads >= 8192 {
 		return nil
 	}
-	nread := size
-	if f.sequential {
-		// В MP3 и Ogg заголовки идут последовательно. Читаем их блоками, чтобы
-		// запись с десятками тысяч коротких кадров не требовала столько же ReadAt.
-		shift := off - f.windowOff
-		if shift >= 0 && shift <= int64(len(f.window))-int64(size) {
-			return f.window[shift : shift+int64(size)]
-		}
-		nread = int(min(f.size-off, 32<<10))
-	} else {
-		if f.reads >= 8192 {
-			return nil
-		}
-		f.reads++
+	if off < 0 || off > f.size || int64(size) > f.size-off {
+		return nil
 	}
-	p := make([]byte, nread)
+	f.reads++
+	p := make([]byte, size)
 	n, err := f.src.ReadAt(p, off)
-	if n != nread {
+	if n != size {
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			f.err = err
 		}
 		return nil
 	}
-	if f.sequential {
-		f.window, f.windowOff = p, off
-	}
-	return p[:size]
+	return p
 }
 
 func (f *file) wav(end int64) bool {

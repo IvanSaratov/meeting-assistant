@@ -1,72 +1,27 @@
 package audio
 
-import (
-	"bytes"
-	"encoding/binary"
-)
+import "bytes"
 
 func (f *file) mp3() bool {
-	end := f.mp3End()
-	var first []byte
-	var freeSize int64
-	for off := int64(0); off < end; {
+	for off := int64(0); ; {
 		h := f.read(off, 4)
 		if h == nil {
 			return false
 		}
 		if string(h[:3]) == "ID3" {
 			next, ok := f.id3End(off)
-			if !ok || next > end {
+			if !ok {
 				return false
 			}
 			off = next
 			continue
 		}
-		if first == nil {
-			first = h
-			if h[2]>>4 == 0 {
-				freeSize = f.freeFrameSize(off, end, h)
-				if freeSize == 0 {
-					return false
-				}
-			}
-		} else if !sameMP3Stream(first, h) {
-			return false
+		size := layer3FrameSize(h)
+		if size == 0 {
+			return f.hasFreeFrame(off, h)
 		}
-		size := layer3FrameSize(h, freeSize)
-		if size <= 0 || size > end-off {
-			return false
-		}
-		off += size
+		return size > 0 && size <= f.size-off
 	}
-	return first != nil
-}
-
-// Теги APE и ID3v1 можно определить с конца файла, оставив в середине
-// только кадры MPEG и теги ID3v2, у которых есть собственная длина.
-func (f *file) mp3End() int64 {
-	end := f.size
-	if string(f.read(end-128, 3)) == "TAG" {
-		end -= 128
-	}
-	footer := f.read(end-32, 32)
-	if footer == nil || string(footer[:8]) != "APETAGEX" {
-		return end
-	}
-	version := binary.LittleEndian.Uint32(footer[8:])
-	size := int64(binary.LittleEndian.Uint32(footer[12:]))
-	flags := binary.LittleEndian.Uint32(footer[20:])
-	if (version != 2000 && version != 1000) || size < 32 || size > end || flags&(1<<29) != 0 {
-		return end
-	}
-	start := end - size
-	if flags&(1<<31) != 0 {
-		if string(f.read(start-32, 8)) != "APETAGEX" {
-			return end
-		}
-		start -= 32
-	}
-	return start
 }
 
 func (f *file) id3End(off int64) (int64, bool) {
@@ -96,44 +51,42 @@ func (f *file) id3End(off int64) (int64, bool) {
 	return end, true
 }
 
-func sameMP3Stream(first, next []byte) bool {
-	return len(next) == 4 && next[0] == 0xff && next[1]&0xfe == first[1]&0xfe &&
-		next[2]&0x0c == first[2]&0x0c && (next[2]>>4 == 0) == (first[2]>>4 == 0)
+func sameFreeMP3Stream(first, next []byte) bool {
+	return next[0] == 0xff && next[1]&0xfe == first[1]&0xfe &&
+		next[2]&0xfc == first[2]&0xfc && next[3]&3 != 2
 }
 
-// Для free-format в заголовке нет битрейта. Определяем размер по трём
-// последовательным заголовкам, учитывая дополнительный байт выравнивания.
-func (f *file) freeFrameSize(off, end int64, first []byte) int64 {
-	// Даже кратчайший кадр содержит 4 байта заголовка и 9 байтов side information.
-	for gap := int64(13); gap <= 8192 && gap <= (end-off)/2; gap++ {
-		next := f.read(off+gap, 4)
-		if !sameMP3Stream(first, next) {
+// Размер кадра free-format определяем по трём заголовкам в начале потока.
+func (f *file) hasFreeFrame(off int64, first []byte) bool {
+	const maxFrameSize = 8192
+	prefix := f.read(off, int(min(f.size-off, 2*maxFrameSize+5)))
+	// Даже у кратчайшего кадра 4 байта заголовка и 9 байтов служебных данных.
+	for gap := 13; gap <= maxFrameSize && gap+4 <= len(prefix); gap++ {
+		next := prefix[gap : gap+4]
+		if !sameFreeMP3Stream(first, next) {
 			continue
 		}
-		base := gap - int64(first[2]>>1&1)
-		third := off + gap + base + int64(next[2]>>1&1)
-		if third < end && sameMP3Stream(first, f.read(third, 4)) {
-			return base
+		nextSize := gap - int(first[2]>>1&1) + int(next[2]>>1&1)
+		third := gap + nextSize
+		if third+4 <= len(prefix) && sameFreeMP3Stream(first, prefix[third:third+4]) {
+			return true
 		}
 	}
-	return 0
+	return false
 }
 
-func layer3FrameSize(h []byte, freeSize int64) int64 {
-	if len(h) != 4 {
-		return -1
-	}
+func layer3FrameSize(h []byte) int64 {
 	version := h[1] >> 3 & 3
 	bitrate := h[2] >> 4
 	freq := h[2] >> 2 & 3
-	if h[0] != 0xff || h[1]&0xe6 != 0xe2 || version == 1 || bitrate == 15 || freq == 3 {
+	if h[0] != 0xff || h[1]&0xe6 != 0xe2 || version == 1 || bitrate == 15 || freq == 3 || h[3]&3 == 2 {
 		return -1
+	}
+	if bitrate == 0 {
+		return 0
 	}
 	rate := [...]int64{44100, 48000, 32000}[freq]
 	padding := int64(h[2] >> 1 & 1)
-	if bitrate == 0 {
-		return freeSize + padding
-	}
 	if version == 3 {
 		kbps := [...]int64{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}[bitrate]
 		return 144000*kbps/rate + padding

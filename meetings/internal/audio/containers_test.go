@@ -46,38 +46,17 @@ func opusPage(seq uint32, flags byte, segment []byte) []byte {
 	binary.LittleEndian.PutUint32(page[18:], seq)
 	page[26] = 1
 	page[27] = byte(len(segment))
-	page = append(page, segment...)
-
-	// Ogg использует прямой CRC-32 с нулевым начальным значением.
-	var crc uint32
-	for _, v := range page {
-		crc ^= uint32(v) << 24
-		for range 8 {
-			if crc&0x80000000 != 0 {
-				crc = crc<<1 ^ 0x04c11db7
-			} else {
-				crc <<= 1
-			}
-		}
-	}
-	binary.LittleEndian.PutUint32(page[22:], crc)
-	return page
+	return append(page, segment...)
 }
 
-func opusContainer(continued bool) []byte {
+func opusContainer() []byte {
 	header := make([]byte, 19)
 	copy(header, "OpusHead")
 	header[8], header[9] = 1, 1 // Версия заголовка и число каналов.
 	tags := make([]byte, 16)
 	copy(tags, "OpusTags")
 	b := append(opusPage(0, 2, header), opusPage(1, 0, tags)...)
-	packet := []byte{0xf8, 0xff, 0xfe}
-	if continued {
-		b = append(b, opusPage(2, 0, make([]byte, 255))...)
-		b = append(b, opusPage(3, 1, []byte{0})...)
-		return append(b, opusPage(4, 4, packet)...)
-	}
-	return append(b, opusPage(2, 4, packet)...)
+	return append(b, opusPage(2, 4, []byte{0xf8, 0xff, 0xfe})...)
 }
 
 func mp4Box(kind string, contents ...[]byte) []byte {

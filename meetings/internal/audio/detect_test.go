@@ -10,7 +10,7 @@ import (
 
 func TestDetectAudio(t *testing.T) {
 	for want, b := range map[string][]byte{
-		"ogg/opus": opusContainer(false), "mp3": taggedMP3(), "m4a/aac": m4aContainer(false), "wav": wavContainer(),
+		"ogg/opus": opusContainer(), "mp3": taggedMP3(), "m4a/aac": m4aContainer(false), "wav": wavContainer(),
 	} {
 		t.Run(want, func(t *testing.T) {
 			got, err := Detect(bytes.NewReader(b), int64(len(b)))
@@ -43,25 +43,13 @@ func TestLocalAudioSamples(t *testing.T) {
 }
 
 func TestDetectMP3Variants(t *testing.T) {
-	b := taggedMP3()
 	frame := mp3Frame()
-	id3v1 := make([]byte, 128)
-	copy(id3v1, "TAG")
-	id3v2 := []byte("ID3\x04\x00\x10\x00\x00\x00\x00" + "3DI\x04\x00\x10\x00\x00\x00\x00")
-	ape := make([]byte, 32)
-	copy(ape, "APETAGEX")
-	binary.LittleEndian.PutUint32(ape[8:], 2000)
-	binary.LittleEndian.PutUint32(ape[12:], 32)
 	freeFrame := make([]byte, 150)
 	copy(freeFrame, []byte{0xff, 0xf3, 0x08, 0xc0}) // Нулевой индекс битрейта.
 	for name, recording := range map[string][]byte{
-		"untagged":                b[len(emptyID3Tag):],
-		"single frame":            frame,
-		"single frame with ID3v1": append(bytes.Clone(frame), id3v1...),
-		"trailing ID3v2":          append(bytes.Clone(b), id3v2...),
-		"APEv2 before ID3v1":      append(append(bytes.Clone(b), ape...), id3v1...),
-		"many frames":             bytes.Repeat(frame, 50000),
-		"free format":             bytes.Repeat(freeFrame, 3),
+		"single frame": frame,
+		"after ID3v2":  append([]byte("ID3\x04\x00\x00\x00\x00\x00\x03abc"), frame...),
+		"free format":  bytes.Repeat(freeFrame, 3),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := Detect(bytes.NewReader(recording), int64(len(recording)))
@@ -85,16 +73,14 @@ func TestDetectStreamedWAV(t *testing.T) {
 	}
 }
 
-func TestOggPacketAcrossPages(t *testing.T) {
-	// Первый пакет Opus разбит после 255 байтов; у следующей страницы
-	// установлен флаг продолжения. Контрольные суммы страниц пересчитаны.
-	b := opusContainer(true)
-	if got, err := Detect(bytes.NewReader(b), int64(len(b))); got != "ogg/opus" || err != nil {
-		t.Fatalf("Detect = %q, %v", got, err)
-	}
-	b = bytes.Replace(b, []byte("OggS\x00\x01"), []byte("OggS\x00\x00"), 1)
-	if _, err := Detect(bytes.NewReader(b), int64(len(b))); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("missing continuation flag: %v", err)
+func TestDetectWithTruncatedTail(t *testing.T) {
+	for format, recording := range map[string][]byte{"mp3": taggedMP3(), "ogg/opus": opusContainer()} {
+		t.Run(format, func(t *testing.T) {
+			b := recording[:len(recording)-1]
+			if got, err := Detect(bytes.NewReader(b), int64(len(b))); err != nil || got != format {
+				t.Fatalf("Detect = %q, %v; want %q", got, err, format)
+			}
+		})
 	}
 }
 
@@ -119,19 +105,17 @@ func TestDetectSurfacesReadFailure(t *testing.T) {
 }
 
 func TestRejectMalformedAndUnsupportedAudio(t *testing.T) {
-	ogg, mp3, m4a, wav := opusContainer(false), taggedMP3(), m4aContainer(false), wavContainer()
+	ogg, mp3, m4a, wav := opusContainer(), taggedMP3(), m4aContainer(false), wavContainer()
 	for name, b := range map[string][]byte{
 		"empty":                          nil,
 		"text":                           []byte("a meeting recording"),
 		"ogg header only":                ogg[:47],
-		"ogg truncated audio page":       ogg[:len(ogg)-1],
 		"ogg wrong codec":                bytes.Replace(ogg, []byte("OpusHead"), []byte("fishead\x00"), 1),
 		"ogg invalid comment header":     bytes.Replace(ogg, []byte("OpusTags"), []byte("comments"), 1),
 		"mp3 tag alone":                  []byte(emptyID3Tag),
-		"mp3 missing next frame":         mp3[:len(emptyID3Tag)+len(mp3Frame())+4],
-		"mp3 truncated last frame":       mp3[:len(mp3)-1],
+		"mp3 wrong layer":                bytes.Replace(mp3, []byte{0xff, 0xf3}, []byte{0xff, 0xf5}, 1),
+		"mp3 incomplete first frame":     mp3[:len(emptyID3Tag)+len(mp3Frame())-1],
 		"free-format empty frames":       bytes.Repeat([]byte{0xff, 0xf3, 0x08, 0xc4}, 3),
-		"mp3 arbitrary trailing data":    append(bytes.Clone(mp3), []byte("text")...),
 		"mp3 invalid synchsafe tag size": append([]byte("ID3\x04\x00\x00\x80\x00\x00\x0a"), mp3[10:]...),
 		"m4a brand alone":                m4a[:binary.BigEndian.Uint32(m4a)],
 		"m4a truncated movie":            m4a[:len(m4a)-1],
