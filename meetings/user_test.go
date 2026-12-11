@@ -24,14 +24,14 @@ func TestGetOrCreateUser(t *testing.T) {
 		deadline, _ := ctx.Deadline()
 		wantDeadline, _ := requestCtx.Deadline()
 		if !deadline.Equal(wantDeadline) || got != identity {
-			t.Fatalf("хранилище получило срок %v и идентификатор %+v", deadline, got)
+			t.Fatalf("store received deadline %v and identity %+v", deadline, got)
 		}
 		return want, nil
 	})
 
 	got, err := meetings.NewService(store).GetOrCreateUser(requestCtx, identity)
 	if err != nil || got != want {
-		t.Fatalf("получили %+v и ошибку %v, ожидали %+v", got, err, want)
+		t.Fatalf("got %+v, error %v, want %+v", got, err, want)
 	}
 }
 
@@ -47,13 +47,13 @@ func TestGetOrCreateUserRejectsInvalidIdentityBeforeStorage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := userStoreFunc(func(context.Context, meetings.Identity) (meetings.User, error) {
-				t.Fatal("при ошибке валидации хранилище не должно вызываться")
+				t.Fatal("store called with invalid identity")
 				return meetings.User{}, nil
 			})
 			service := meetings.NewService(store)
 			_, err := service.GetOrCreateUser(context.Background(), tc.identity)
 			if !errors.Is(err, meetings.ErrInvalidIdentity) {
-				t.Fatalf("ожидали ErrInvalidIdentity, получили %v", err)
+				t.Fatalf("expected ErrInvalidIdentity, got %v", err)
 			}
 		})
 	}
@@ -66,7 +66,7 @@ func TestGetOrCreateUserPreservesStorageError(t *testing.T) {
 	})
 	_, err := meetings.NewService(store).GetOrCreateUser(context.Background(), meetings.Identity{Source: "cli", ExternalID: "42"})
 	if !errors.Is(err, cause) {
-		t.Fatalf("ожидали исходную ошибку хранилища, получили %v", err)
+		t.Fatalf("expected the original storage error, got %v", err)
 	}
 }
 
@@ -74,11 +74,11 @@ func TestGetOrCreateUserSkipsStorageOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	store := userStoreFunc(func(context.Context, meetings.Identity) (meetings.User, error) {
-		t.Fatal("при отменённом запросе хранилище не должно вызываться")
+		t.Fatal("store called after request cancellation")
 		return meetings.User{}, nil
 	})
 	_, err := meetings.NewService(store).GetOrCreateUser(ctx, meetings.Identity{Source: "cli", ExternalID: "42"})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("ожидали context.Canceled, получили %v", err)
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

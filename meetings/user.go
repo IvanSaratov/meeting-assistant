@@ -33,10 +33,10 @@ type UserStore interface {
 // GetOrCreateUser находит профиль или создаёт его при первом обращении.
 func (s *Service) GetOrCreateUser(ctx context.Context, identity Identity) (User, error) {
 	if strings.TrimSpace(identity.Source) == "" {
-		return User{}, fmt.Errorf("%w: пустой источник", ErrInvalidIdentity)
+		return User{}, fmt.Errorf("%w: source is required", ErrInvalidIdentity)
 	}
 	if strings.TrimSpace(identity.ExternalID) == "" {
-		return User{}, fmt.Errorf("%w: пустой внешний ID", ErrInvalidIdentity)
+		return User{}, fmt.Errorf("%w: external ID is required", ErrInvalidIdentity)
 	}
 	if err := ctx.Err(); err != nil {
 		return User{}, err
@@ -46,7 +46,7 @@ func (s *Service) GetOrCreateUser(ctx context.Context, identity Identity) (User,
 	}
 	user, err := s.users.GetOrCreateUser(ctx, identity)
 	if err != nil {
-		return User{}, fmt.Errorf("получить или создать пользователя: %w", err)
+		return User{}, fmt.Errorf("get or create user: %w", err)
 	}
 	return user, nil
 }

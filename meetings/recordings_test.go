@@ -130,14 +130,14 @@ func TestRecordingUsesConfiguredStores(t *testing.T) {
 	cfg.Metadata = &registrationProbe{}
 	second := recordingService(t, cfg)
 	if _, err := second.OpenRecording(ctx, owner, id); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Fatalf("встреча из другого хранилища метаданных: %v", err)
+		t.Fatalf("lookup in a different metadata store: expected ErrFileNotFound, got %v", err)
 	}
 	cfg.Files = make(memoryFiles)
 	independent := recordingService(t, cfg)
 	changed := bytes.Clone(body)
 	changed[44]++
 	if _, err := independent.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); err != nil {
-		t.Fatalf("отправка в независимые хранилища: %v", err)
+		t.Fatalf("upload to independent stores: %v", err)
 	}
 	file, err := first.OpenRecording(ctx, owner, id)
 	if err != nil {
@@ -146,7 +146,7 @@ func TestRecordingUsesConfiguredStores(t *testing.T) {
 	defer file.Close()
 	got, err := io.ReadAll(file)
 	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("чтение файла через исходное хранилище метаданных: %v", err)
+		t.Fatalf("reading the recording from the original store: %v", err)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestRecordingKeysPreserveIdentityAndDeliveryBoundaries(t *testing.T) {
 		body[44] = byte(i)
 		owner := meetings.Identity{Source: tc.source, ExternalID: tc.externalID}
 		if _, err := service.AcceptRecording(context.Background(), owner, tc.delivery, bytes.NewReader(body)); err != nil {
-			t.Fatalf("отправка %q владельца %+v: %v", tc.delivery, owner, err)
+			t.Fatalf("delivery %q for owner %+v: %v", tc.delivery, owner, err)
 		}
 	}
 }
@@ -185,23 +185,23 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			other := meetings.Identity{Source: "vk", ExternalID: "17"}
 			body := sampleWAV(46)
 			if _, err := first.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body)); !errors.Is(err, lostReply) {
-				t.Fatalf("потеря ответа: %v", err)
+				t.Fatalf("expected a lost reply, got %v", err)
 			}
 			second := recordingService(t, cfg)
 			changed := bytes.Clone(body)
 			changed[44]++
 			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrFileConflict) {
-				t.Fatalf("утерян оригинал после сбоя: %v", err)
+				t.Fatalf("changed recording after failure: expected ErrFileConflict, got %v", err)
 			}
 			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, storage.ErrFileConflict) {
-				t.Fatalf("под существующим ключом передан другой формат: %v", err)
+				t.Fatalf("different format under the same key: expected ErrFileConflict, got %v", err)
 			}
 			if registry.calls != 1 {
-				t.Fatal("конфликт дошёл до регистрации")
+				t.Fatal("registration attempted after a file conflict")
 			}
 			id, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body))
 			if err != nil || id != 1 || len(registry.registered) != 1 {
-				t.Fatalf("повтор: id=%d, %v", id, err)
+				t.Fatalf("retry: id=%d, error %v", id, err)
 			}
 			file, err := second.OpenRecording(ctx, owner, id)
 			if err != nil {
@@ -210,18 +210,18 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			got, err := io.ReadAll(file)
 			file.Close()
 			if err != nil || !bytes.Equal(got, body) {
-				t.Fatalf("изменились исходные байты: %v", err)
+				t.Fatalf("failed to recover original bytes: %v", err)
 			}
 			if _, err := second.OpenRecording(ctx, other, id); !errors.Is(err, storage.ErrFileNotFound) {
-				t.Fatalf("чужая встреча: %v", err)
+				t.Fatalf("opening another owner's meeting: expected ErrFileNotFound, got %v", err)
 			}
 			otherID, err := second.AcceptRecording(ctx, other, "msg-1", bytes.NewReader(changed))
 			if err != nil || otherID == id {
-				t.Fatalf("другой владелец: %d, %v", otherID, err)
+				t.Fatalf("recording for a different owner: id=%d, error %v", otherID, err)
 			}
 			newID, err := second.AcceptRecording(ctx, owner, "msg-2", bytes.NewReader(body))
 			if err != nil || newID == id {
-				t.Fatalf("новое сообщение: %d, %v", newID, err)
+				t.Fatalf("new delivery: id=%d, error %v", newID, err)
 			}
 		})
 	}
@@ -247,21 +247,21 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 		{io.MultiReader(bytes.NewReader(sampleWAV(46)), iotest.ErrReader(broken)), broken},
 	} {
 		if _, err := service.AcceptRecording(ctx, user, "key", tc.body); !errors.Is(err, tc.want) {
-			t.Fatalf("получили %v, ожидали %v", err, tc.want)
+			t.Fatalf("got %v, want %v", err, tc.want)
 		}
 	}
 	if len(store) != 0 || registry.calls != 0 {
-		t.Fatal("некорректная запись дошла до сохранения")
+		t.Fatal("invalid recording reached storage")
 	}
 	files, err := os.ReadDir(temp)
 	if err != nil || len(files) != 0 {
-		t.Fatalf("после ошибки остались временные файлы: %v, %v", files, err)
+		t.Fatalf("temporary directory after failure: entries %v, error %v", files, err)
 	}
 	if _, err := service.AcceptRecording(ctx, user, "exact", bytes.NewReader(exact)); err != nil {
 		t.Fatal(err)
 	}
 	if reg := registry.registered[0]; reg.Size != limit || reg.Format != "wav" {
-		t.Fatalf("данные записи: %+v", reg)
+		t.Fatalf("unexpected recording metadata: %+v", reg)
 	}
 }
 
@@ -283,13 +283,13 @@ func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
 		return copy(p, sampleWAV(46)), io.EOF
 	})
 	if _, err := service.AcceptRecording(ctx, user, "key", src); !errors.Is(err, context.Canceled) {
-		t.Fatalf("отмена во время чтения: %v", err)
+		t.Fatalf("cancellation during read: expected context.Canceled, got %v", err)
 	}
 	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(48))); !errors.Is(err, meetings.ErrRecordingTooLarge) {
-		t.Fatalf("пользовательский лимит: %v", err)
+		t.Fatalf("configured size limit: expected ErrRecordingTooLarge, got %v", err)
 	}
 	if len(store) != 0 || registry.calls != 0 {
-		t.Fatalf("после отказа: файлов %d, регистраций %d", len(store), registry.calls)
+		t.Fatalf("after rejection: %d files, %d registrations", len(store), registry.calls)
 	}
 	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(46))); err != nil {
 		t.Fatal(err)

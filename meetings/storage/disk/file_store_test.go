@@ -30,7 +30,7 @@ func TestCopyVerified(t *testing.T) {
 			var dst bytes.Buffer
 			err := copyVerified(&dst, strings.NewReader(tc.body), tc.size, wantDigest)
 			if (err == nil) != tc.ok || dst.String() != tc.body {
-				t.Fatalf("скопировано %q, ошибка %v", dst.String(), err)
+				t.Fatalf("copied %q, error %v", dst.String(), err)
 			}
 		})
 	}
@@ -40,7 +40,7 @@ func TestCopyVerifiedPropagatesReadFailure(t *testing.T) {
 	want := errors.New("source stream interrupted")
 	src := io.MultiReader(strings.NewReader("a"), iotest.ErrReader(want))
 	if err := copyVerified(io.Discard, src, 3, sha256.Sum256([]byte("abc"))); !errors.Is(err, want) {
-		t.Fatalf("ожидалась ошибка источника, получено %v", err)
+		t.Fatalf("expected a source read error, got %v", err)
 	}
 }
 

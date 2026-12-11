@@ -24,7 +24,7 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	case value := <-ch:
 		return value
 	case <-time.After(3 * time.Second):
-		t.Fatal("истекло время ожидания воркера")
+		t.Fatal("timed out waiting for the worker")
 		var zero T
 		return zero
 	}
@@ -39,7 +39,7 @@ func startRun(w worker.Worker, ctx context.Context) <-chan error {
 func waitForExit(t *testing.T, done <-chan error, want error) {
 	t.Helper()
 	if err := receive(t, done); !errors.Is(err, want) {
-		t.Fatalf("Run вернул %v, ожидалось %v", err, want)
+		t.Fatalf("Run returned %v, want %v", err, want)
 	}
 }
 
@@ -61,7 +61,7 @@ func TestNewWorkerConfiguration(t *testing.T) {
 	handle := func(context.Context, worker.Task) error { return nil }
 	valid := local.Config{}
 	if w, err := local.NewWorker(empty, handle, valid); w == nil || err != nil {
-		t.Fatalf("параметры по умолчанию: воркер %v, ошибка %v", w, err)
+		t.Fatalf("NewWorker with default settings returned %v, %v", w, err)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -77,7 +77,7 @@ func TestNewWorkerConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := local.NewWorker(tc.queue, tc.handle, tc.cfg)
 			if got != nil || err == nil {
-				t.Fatalf("воркер %v, ошибка %v", got, err)
+				t.Fatalf("NewWorker returned %v, %v for invalid configuration", got, err)
 			}
 		})
 	}
@@ -96,7 +96,7 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 			return worker.Task{}, false, nil
 		}
 		if n-finished.Load() > 2 {
-			t.Error("воркер забрал задачу до освобождения исполнителя")
+			t.Error("worker claimed a task while all handlers were busy")
 		}
 		return tasks[n-1], true, nil
 	})
@@ -118,14 +118,14 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 		first, second = second, first
 	}
 	if first != tasks[0] || second != tasks[1] {
-		t.Fatalf("первые задачи: %+v, %+v", first, second)
+		t.Fatalf("unexpected first tasks: %+v, %+v", first, second)
 	}
 	if n := claims.Load(); n != 2 {
-		t.Fatalf("для двух занятых исполнителей очередь вызвана %d раз", n)
+		t.Fatalf("queue polled %d times with both handlers busy, want 2", n)
 	}
 	release <- struct{}{}
 	if got := receive(t, started); got != tasks[2] {
-		t.Fatalf("после освобождения места получена задача %+v", got)
+		t.Fatalf("unexpected task after a handler became available: %+v", got)
 	}
 	cancel()
 	waitForExit(t, done, context.Canceled)
@@ -141,7 +141,7 @@ func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 			return worker.Task{}, false, nil
 		}
 		if elapsed := time.Since(firstPoll); elapsed < interval {
-			t.Errorf("повторный опрос через %v при интервале %v", elapsed, interval)
+			t.Errorf("polled again after %v, want at least %v", elapsed, interval)
 		}
 		return task, true, nil
 	})
@@ -152,7 +152,7 @@ func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 		return ctx.Err()
 	}, local.Config{Concurrency: 1, PollInterval: interval})
 	if got := receive(t, started); got != task {
-		t.Errorf("после пустой очереди получена задача %+v", got)
+		t.Errorf("unexpected task after an empty poll: %+v", got)
 	}
 	cancel()
 	waitForExit(t, done, context.Canceled)
@@ -168,14 +168,14 @@ func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
 		return worker.Task{}, false, nil
 	})
 	cancel, done := startWorker(t, queue, func(context.Context, worker.Task) error {
-		t.Error("вызван исполнитель для пустой очереди")
+		t.Error("handler called with an empty queue")
 		return nil
 	}, local.Config{Concurrency: 3, PollInterval: time.Hour})
 	receive(t, polled)
 	cancel()
 	waitForExit(t, done, context.Canceled)
 	if n := polls.Load(); n != 1 {
-		t.Errorf("при пустой очереди выполнено %d запросов до следующего опроса", n)
+		t.Errorf("empty queue polled %d times before cancellation, want 1", n)
 	}
 }
 
@@ -217,13 +217,13 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 			receive(t, stopping)
 			select {
 			case err := <-done:
-				t.Fatalf("Run завершился до выхода обработчика: %v", err)
+				t.Fatalf("Run returned before the handler exited: %v", err)
 			default:
 			}
 			release <- struct{}{}
 			waitForExit(t, done, failure)
 			if n := claims.Load(); n != 2 {
-				t.Fatalf("запросов к очереди %d, ожидалось 2", n)
+				t.Fatalf("queue polled %d times, want 2", n)
 			}
 		})
 	}
@@ -250,7 +250,7 @@ func TestRunRejectsConcurrentStartAndAllowsRestart(t *testing.T) {
 	done := startRun(w, ctx)
 	receive(t, entered)
 	if err := receive(t, startRun(w, ctx)); err == nil || calls.Load() != 1 {
-		t.Fatalf("параллельный запуск: ошибка %v, обращений к очереди %d", err, calls.Load())
+		t.Fatalf("concurrent Run returned %v after %d queue calls", err, calls.Load())
 	}
 	cancel()
 	waitForExit(t, done, context.Canceled)
@@ -268,7 +268,7 @@ func TestRunDeliversClaimCompletedDuringCancellation(t *testing.T) {
 	called := make(chan worker.Task, 1)
 	handle := func(ctx context.Context, got worker.Task) error {
 		if !errors.Is(ctx.Err(), context.Canceled) {
-			t.Errorf("обработчик не получил отмену контекста")
+			t.Errorf("handler context was not canceled")
 		}
 		called <- got
 		return ctx.Err()
@@ -279,6 +279,6 @@ func TestRunDeliversClaimCompletedDuringCancellation(t *testing.T) {
 	}
 	waitForExit(t, startRun(w, ctx), context.Canceled)
 	if got := receive(t, called); got != task {
-		t.Fatalf("исполнителю передана задача %+v, ожидалась %+v", got, task)
+		t.Fatalf("handler received task %+v, want %+v", got, task)
 	}
 }

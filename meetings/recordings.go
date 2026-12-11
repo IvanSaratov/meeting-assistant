@@ -67,7 +67,7 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 	}
 	file, err := os.CreateTemp(s.config.TempDir, "meeting-recording-*")
 	if err != nil {
-		return 0, fmt.Errorf("подготовка оригинала: %w", err)
+		return 0, fmt.Errorf("create temporary recording file: %w", err)
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
@@ -101,11 +101,11 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 		return 0, err
 	}
 	if err := s.config.Files.Put(ctx, r.Key, file, r.Size, r.SHA256); err != nil {
-		return 0, fmt.Errorf("сохранить оригинал: %w", err)
+		return 0, fmt.Errorf("save original recording: %w", err)
 	}
 	id, err := s.config.Metadata.Register(ctx, r)
 	if err != nil {
-		return 0, fmt.Errorf("зарегистрировать встречу: %w", err)
+		return 0, fmt.Errorf("register meeting: %w", err)
 	}
 	return id, nil
 }
@@ -142,7 +142,7 @@ func copyRecording(ctx context.Context, src io.Reader, dst io.Writer, limit int6
 	reader := recordingReader{ctx, src}
 	size, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(reader, limit))
 	if err != nil {
-		return 0, digest, fmt.Errorf("прочитать оригинал: %w", err)
+		return 0, digest, fmt.Errorf("copy recording: %w", err)
 	}
 	if size == limit {
 		var extra [1]byte

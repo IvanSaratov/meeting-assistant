@@ -70,7 +70,7 @@ func openPool(ctx context.Context, connector driver.Connector) (*sql.DB, error) 
 	}
 	var serverErr *pq.Error
 	if errors.As(err, &serverErr) {
-		return nil, fmt.Errorf("PostgreSQL отклонил подключение (SQLSTATE %s)", serverErr.Code)
+		return nil, fmt.Errorf("PostgreSQL rejected the connection (SQLSTATE %s)", serverErr.Code)
 	}
 	return nil, errors.New("failed to connect to PostgreSQL")
 }

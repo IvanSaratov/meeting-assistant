@@ -30,7 +30,7 @@ func TestLocalAudioSamples(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b, err := os.ReadFile("testdata/" + name)
 			if errors.Is(err, os.ErrNotExist) {
-				t.Skip("локальный образец отсутствует")
+				t.Skip("local sample file is missing")
 			}
 			if err != nil {
 				t.Fatal(err)

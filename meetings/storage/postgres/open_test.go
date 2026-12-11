@@ -32,10 +32,10 @@ func TestOpenRejectsInvalidDSN(t *testing.T) {
 	for _, dsn := range []string{"", "postgres://user:" + secret + "@localhost:badport/example"} {
 		db, err := Open(context.Background(), dsn)
 		if db != nil || err == nil {
-			t.Fatal("ожидалась ошибка конфигурации")
+			t.Fatal("expected a configuration error")
 		}
 		if strings.Contains(err.Error(), secret) {
-			t.Fatal("в тексте ошибки виден пароль")
+			t.Fatal("error message contains the password")
 		}
 	}
 }
@@ -52,10 +52,10 @@ func TestOpenPoolReturnsReadyConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := db.Stats().Idle; got != 1 {
-		t.Errorf("свободных соединений %d, ожидалось 1", got)
+		t.Errorf("got %d idle connections, want 1", got)
 	}
 	if err := db.Close(); err != nil || !conn.closed {
-		t.Errorf("соединение закрыто: %v, ошибка: %v", conn.closed, err)
+		t.Errorf("after Close: connection closed = %v, error = %v", conn.closed, err)
 	}
 }
 
@@ -74,7 +74,7 @@ func TestOpenPoolHidesDriverErrors(t *testing.T) {
 				return nil, tc.failure
 			}))
 			if db != nil || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
-				t.Fatal("ожидалась безопасная диагностика подключения")
+				t.Fatal("expected a connection error that omits the password")
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestOpenPoolConvertsNetworkTimeout(t *testing.T) {
 		return nil, &net.DNSError{IsTimeout: true}
 	}))
 	if db != nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ожидали истечение срока, получили %v", err)
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }
 
@@ -110,9 +110,9 @@ func TestOpenPoolStopsWaitingOnDeadline(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("ожидали истечение срока, получили %v", err)
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("пул продолжает ждать драйвер после истечения срока")
+		t.Fatal("pool continued waiting for the driver after the deadline")
 	}
 }

@@ -44,7 +44,7 @@ func TestServiceStatus(t *testing.T) {
 		err  error
 	}{
 		{"created", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateCreated, CreatedAt: created, StateChangedAt: created}, nil},
-		{"failed", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateFailed, CreatedAt: created, StateChangedAt: created.Add(time.Minute), ErrorMessage: "Сбой распознавания"}, nil},
+		{"failed", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateFailed, CreatedAt: created, StateChangedAt: created.Add(time.Minute), ErrorMessage: "transcription failed"}, nil},
 		{"legacy", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateProcessing, CreatedAt: created}, nil},
 		{"not_found", meetings.MeetingStatus{}, storage.ErrMeetingNotFound},
 		{"storage_error", meetings.MeetingStatus{}, failure},
@@ -52,7 +52,7 @@ func TestServiceStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			users := userStoreFunc(func(gotCtx context.Context, identity meetings.Identity) (meetings.User, error) {
 				if gotCtx != ctx || identity != owner {
-					t.Fatalf("в хранилище профилей переданы неверный контекст или владелец: %+v", identity)
+					t.Fatalf("user store received the wrong context or owner: %+v", identity)
 				}
 				return meetings.User{ID: ownerID, Identity: identity}, nil
 			})
@@ -60,7 +60,7 @@ func TestServiceStatus(t *testing.T) {
 			metadata := statusMetadata{read: func(gotCtx context.Context, userID, id int64) (storage.StatusRecord, error) {
 				calls++
 				if gotCtx != ctx || userID != ownerID || id != meetingID {
-					t.Fatalf("неверный контекст, владелец или ID встречи: %d, %d", userID, id)
+					t.Fatalf("unexpected context, owner ID %d, or meeting ID %d", userID, id)
 				}
 				return storage.StatusRecord{
 					MeetingID: meetingID, State: string(tc.want.State), CreatedAt: tc.want.CreatedAt,
@@ -69,7 +69,7 @@ func TestServiceStatus(t *testing.T) {
 			}}
 			got, err := newStatusService(t, users, metadata).Status(ctx, owner, meetingID)
 			if got != tc.want || !errors.Is(err, tc.err) || calls != 1 {
-				t.Fatalf("получено %+v, ошибка %v, запросов %d; ожидалось %+v, %v", got, err, calls, tc.want, tc.err)
+				t.Fatalf("got %+v, error %v, %d calls; want %+v, error %v, one call", got, err, calls, tc.want, tc.err)
 			}
 		})
 	}
@@ -102,7 +102,7 @@ func TestServiceStatusReflectsNewlyClaimedMeeting(t *testing.T) {
 		got, err := service.Status(context.Background(), owner, id)
 		want := meetings.MeetingStatus{MeetingID: id, State: state, CreatedAt: created, StateChangedAt: changedAt}
 		if err != nil || got != want {
-			t.Fatalf("встреча %d: получили %+v, ошибка %v; ожидали %+v", id, got, err, want)
+			t.Fatalf("meeting %d: got %+v, error %v, want %+v", id, got, err, want)
 		}
 	}
 
@@ -122,7 +122,7 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	users := userStoreFunc(func(_ context.Context, identity meetings.Identity) (meetings.User, error) {
 		id, ok := ids[identity]
 		if !ok {
-			t.Fatalf("неизвестный владелец: %+v", identity)
+			t.Fatalf("unknown owner: %+v", identity)
 		}
 		return meetings.User{ID: id, Identity: identity}, nil
 	})
@@ -130,7 +130,7 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	created := time.Unix(1000, 0).UTC()
 	record := storage.StatusRecord{
 		MeetingID: meetingID, State: "failed", CreatedAt: created,
-		StateChangedAt: created.Add(time.Minute), ErrorMessage: "Сбой распознавания",
+		StateChangedAt: created.Add(time.Minute), ErrorMessage: "transcription failed",
 	}
 	reads := 0
 	metadata := statusMetadata{read: func(_ context.Context, ownerID, id int64) (storage.StatusRecord, error) {
@@ -146,7 +146,7 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 	}})
 	first, err := work.Status(ctx, owner, meetingID)
 	if err != nil || first.MeetingID != meetingID {
-		t.Fatalf("первое чтение: %+v, ошибка %v", first, err)
+		t.Fatalf("first status lookup: %+v, error %v", first, err)
 	}
 	for _, tc := range []struct {
 		name    string
@@ -161,16 +161,16 @@ func TestServiceStatusIsScopedOnEveryRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.service.Status(ctx, tc.owner, tc.id)
 			if got != (meetings.MeetingStatus{}) || !errors.Is(err, storage.ErrMeetingNotFound) {
-				t.Fatalf("ожидалась недоступная встреча, получено %+v, ошибка %v", got, err)
+				t.Fatalf("expected ErrMeetingNotFound, got %+v, error %v", got, err)
 			}
 		})
 	}
 	again, err := work.Status(ctx, owner, meetingID)
 	if err != nil || again != first {
-		t.Fatalf("повторное чтение: %+v, ошибка %v; при первом чтении %+v", again, err, first)
+		t.Fatalf("second lookup returned %+v, error %v; first lookup returned %+v", again, err, first)
 	}
 	if reads != 4 {
-		t.Fatalf("ожидалось четыре запроса в основное хранилище, получено %d", reads)
+		t.Fatalf("expected four reads from the primary store, got %d", reads)
 	}
 }
 
@@ -200,10 +200,10 @@ func TestServiceStatusRequiresOwner(t *testing.T) {
 			service := newStatusService(t, users, statusMetadata{})
 			got, err := service.Status(tc.ctx, tc.owner, 41)
 			if got != (meetings.MeetingStatus{}) || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("получено %+v, ошибка %v; ожидалась ошибка %v", got, err, tc.wantErr)
+				t.Fatalf("got %+v, error %v, want error %v", got, err, tc.wantErr)
 			}
 			if lookedUp != tc.wantLookup {
-				t.Fatalf("запрос профиля: %t, ожидалось %t", lookedUp, tc.wantLookup)
+				t.Fatalf("profile lookup: got %t, want %t", lookedUp, tc.wantLookup)
 			}
 		})
 	}

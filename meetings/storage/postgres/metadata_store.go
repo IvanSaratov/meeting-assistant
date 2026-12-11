@@ -98,7 +98,7 @@ func (s *MetadataStore) Status(ctx context.Context, ownerID, meetingID int64) (s
 	if record.State == string(meetings.StateFailed) {
 		record.ErrorMessage = message.String
 		if record.ErrorMessage == "" {
-			record.ErrorMessage = "Причина сбоя не была сохранена"
+			record.ErrorMessage = "no failure reason was recorded"
 		}
 	}
 	return record, nil
