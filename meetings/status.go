@@ -19,17 +19,16 @@ const (
 	StateSummarized TaskState = "summarized"
 	// StateCompleted означает, что все этапы обработки успешно завершены.
 	StateCompleted TaskState = "completed"
-	// StateFailed означает, что обработка завершилась ошибкой. Уже сохранённые результаты доступны владельцу.
+	// StateFailed означает, что обработка завершилась ошибкой.
 	StateFailed TaskState = "failed"
 )
 
-// MeetingStatus — текущий статус обработки встречи для её владельца.
+// MeetingStatus описывает состояние обработки встречи для её владельца.
 type MeetingStatus struct {
 	MeetingID int64
 	State     TaskState
 	CreatedAt time.Time
-	// StateChangedAt при создании равно CreatedAt и обновляется при смене состояния.
-	// Нулевое значение означает, что время перехода старой задачи неизвестно.
+	// StateChangedAt хранит время смены состояния. У старых задач оно может быть нулевым.
 	StateChangedAt time.Time
 	// ErrorMessage содержит понятную владельцу причину сбоя при StateFailed, иначе пусто.
 	ErrorMessage string

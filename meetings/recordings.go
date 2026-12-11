@@ -20,13 +20,12 @@ var (
 )
 
 // RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
-// При замене Files перенесите оригиналы с сохранением ключей или подключите пустые Files и Metadata.
 type RecordingConfig struct {
 	Files    storage.FileStore
 	Metadata storage.MetadataStore
-	// MaxBytes ограничивает размер одного оригинала. Нулевое значение выбирает 5 МиБ.
+	// MaxBytes ограничивает размер одного оригинала.
 	MaxBytes int64
-	// TempDir задаёт каталог для подготовки входного потока. По умолчанию используется системный.
+	// TempDir задаёт каталог для подготовки входного потока.
 	TempDir string
 }
 
@@ -56,7 +55,6 @@ func (s *RecordingService) GetOrCreateUser(ctx context.Context, identity Identit
 }
 
 // AcceptRecording сохраняет оригинал и регистрирует встречу с задачей обработки.
-// Клиент повторяет ту же отправку с тем же ключом и полным содержимым файла.
 func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("delivery key and recording stream are required")
@@ -110,7 +108,7 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 	return id, nil
 }
 
-// OpenRecording открывает оригинал встречи владельца. Поток закрывает вызывающий код.
+// OpenRecording открывает оригинал встречи владельца.
 func (s *RecordingService) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
 	user, err := s.GetOrCreateUser(ctx, owner)
 	if err != nil {
