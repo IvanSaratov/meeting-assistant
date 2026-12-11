@@ -13,9 +13,9 @@ const (
 	StateCreated TaskState = "created"
 	// StateProcessing означает, что обработчик приступил к работе с записью.
 	StateProcessing TaskState = "processing"
-	// StateTranscribed означает, что расшифровка сохранена и доступна владельцу.
+	// StateTranscribed означает, что расшифровка сохранена.
 	StateTranscribed TaskState = "transcribed"
-	// StateSummarized означает, что краткая выжимка сохранена и доступна владельцу.
+	// StateSummarized означает, что краткая выжимка сохранена.
 	StateSummarized TaskState = "summarized"
 	// StateCompleted означает, что все этапы обработки успешно завершены.
 	StateCompleted TaskState = "completed"
@@ -23,26 +23,23 @@ const (
 	StateFailed TaskState = "failed"
 )
 
-// MeetingStatus описывает состояние обработки встречи для её владельца.
+// MeetingStatus описывает состояние обработки встречи.
 type MeetingStatus struct {
 	MeetingID int64
 	State     TaskState
 	CreatedAt time.Time
 	// StateChangedAt хранит время смены состояния. У старых задач оно может быть нулевым.
 	StateChangedAt time.Time
-	// ErrorMessage содержит понятную владельцу причину сбоя при StateFailed, иначе пусто.
+	// ErrorMessage содержит причину сбоя при StateFailed, иначе пусто.
 	ErrorMessage string
 }
 
-// Status возвращает текущий статус встречи владельца.
-// При первом обращении создаётся профиль. Для чужого или отсутствующего ID
-// метод возвращает storage.ErrMeetingNotFound.
-func (s *RecordingService) Status(ctx context.Context, owner Identity, meetingID int64) (MeetingStatus, error) {
-	user, err := s.GetOrCreateUser(ctx, owner)
-	if err != nil {
+// Status возвращает текущий статус встречи по её ID.
+func (s *RecordingService) Status(ctx context.Context, meetingID int64) (MeetingStatus, error) {
+	if err := ctx.Err(); err != nil {
 		return MeetingStatus{}, err
 	}
-	record, err := s.config.Metadata.Status(ctx, user.ID, meetingID)
+	record, err := s.config.Metadata.Status(ctx, meetingID)
 	if err != nil {
 		return MeetingStatus{}, err
 	}

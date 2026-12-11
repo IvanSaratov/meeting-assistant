@@ -15,25 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
-
-func getUser(t *testing.T, db *sql.DB, externalID string) meetings.User {
-	t.Helper()
-	identity := meetings.Identity{Source: "telegram", ExternalID: externalID}
-	user, err := NewUserStore(db).GetOrCreateUser(context.Background(), identity)
-	if err != nil || user.ID == 0 || user.Identity != identity {
-		t.Fatalf("GetOrCreateUser(%v) = %+v, %v", identity, user, err)
-	}
-	return user
-}
 
 func register(t *testing.T, store *MetadataStore, recording storage.RecordingRegistration) int64 {
 	t.Helper()
 	id, err := store.Register(context.Background(), recording)
 	if err != nil || id == 0 {
-		t.Fatalf("Register(%q) = %d, %v", recording.DeliveryKey, id, err)
+		t.Fatalf("Register(%q) = %d, %v", recording.Key, id, err)
 	}
 	return id
 }
@@ -42,12 +31,8 @@ func TestRecordingRegistration(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	store := NewMetadataStore(db)
-	owner := getUser(t, db, "owner")
-	if again := getUser(t, db, "owner"); again.ID != owner.ID || !again.CreatedAt.Equal(owner.CreatedAt) {
-		t.Fatalf("repeat user registration returned %+v, want %+v", again, owner)
-	}
 	r := storage.RecordingRegistration{
-		OwnerID: owner.ID, DeliveryKey: "upload", Key: storage.FileKey{1}, Size: 1,
+		Key: storage.FileKey{1}, Size: 1,
 	}
 	id := register(t, store, r)
 	changed := r
@@ -55,17 +40,17 @@ func TestRecordingRegistration(t *testing.T) {
 	if _, err := store.Register(ctx, changed); !errors.Is(err, storage.ErrFileConflict) {
 		t.Fatalf("registering a different file with the same delivery key: got %v, want ErrFileConflict", err)
 	}
-	if key, err := store.FileKey(ctx, owner.ID, id); err != nil || key != r.Key {
-		t.Fatalf("owner file key lookup returned %v, %v", key, err)
+	if key, err := store.FileKey(ctx, id); err != nil || key != r.Key {
+		t.Fatalf("file key lookup returned %v, %v", key, err)
 	}
-	other := getUser(t, db, "other")
-	if _, err := store.FileKey(ctx, other.ID, id); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Fatalf("file key lookup by another owner: got %v, want ErrFileNotFound", err)
+	const missingID int64 = 0
+	if _, err := store.FileKey(ctx, missingID); !errors.Is(err, storage.ErrFileNotFound) {
+		t.Fatalf("file key lookup for missing meeting: got %v, want ErrFileNotFound", err)
 	}
-	if _, err := store.Status(ctx, other.ID, id); !errors.Is(err, storage.ErrMeetingNotFound) {
-		t.Fatalf("status lookup by another owner: got %v, want ErrMeetingNotFound", err)
+	if _, err := store.Status(ctx, missingID); !errors.Is(err, storage.ErrMeetingNotFound) {
+		t.Fatalf("status lookup for missing meeting: got %v, want ErrMeetingNotFound", err)
 	}
-	status, err := store.Status(ctx, owner.ID, id)
+	status, err := store.Status(ctx, id)
 	if err != nil || status.MeetingID != id || status.State != "created" || status.StateChangedAt.IsZero() {
 		t.Fatalf("new meeting status: %+v, %v", status, err)
 	}
@@ -75,14 +60,14 @@ func TestRecordingRegistration(t *testing.T) {
 	if again := register(t, store, r); again != id {
 		t.Fatalf("repeat registration returned meeting %d, want %d", again, id)
 	}
-	status, err = store.Status(ctx, owner.ID, id)
+	status, err = store.Status(ctx, id)
 	if err != nil || status.State != "failed" || status.ErrorMessage != "timeout" || status.StateChangedAt.Before(status.CreatedAt) {
 		t.Fatalf("status after failure and repeat registration: %+v, %v", status, err)
 	}
 	if _, err := db.Exec("UPDATE processing_tasks SET error_message = NULL WHERE meeting_id = $1", id); err != nil {
 		t.Fatal(err)
 	}
-	if status, err := store.Status(ctx, owner.ID, id); err != nil || status.ErrorMessage != "no failure reason was recorded" {
+	if status, err := store.Status(ctx, id); err != nil || status.ErrorMessage != "no failure reason was recorded" {
 		t.Fatalf("status with no stored failure reason: %+v, %v", status, err)
 	}
 }
@@ -90,7 +75,7 @@ func TestRecordingRegistration(t *testing.T) {
 func TestRegistrationRollsBackWithTask(t *testing.T) {
 	db := testDB(t)
 	r := storage.RecordingRegistration{
-		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "upload", Size: 1,
+		Key: storage.FileKey{1}, Size: 1,
 	}
 	// Ошибка при создании задачи должна откатить и создание встречи.
 	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CHECK (state <> 'created')"); err != nil {
@@ -109,10 +94,10 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
 	r := storage.RecordingRegistration{
-		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "first", Key: storage.FileKey{1}, Size: 1,
+		Key: storage.FileKey{1}, Size: 1,
 	}
 	first := register(t, store, r)
-	r.DeliveryKey, r.Key = "second", storage.FileKey{2}
+	r.Key = storage.FileKey{2}
 	second := register(t, store, r)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -149,7 +134,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	if task, ok, err := store.Claim(ctx); err != nil || ok {
 		t.Fatalf("claim from empty queue: task=%+v, ok=%t, err=%v", task, ok, err)
 	}
-	if status, err := store.Status(ctx, r.OwnerID, second); err != nil || status.State != "processing" {
+	if status, err := store.Status(ctx, second); err != nil || status.State != "processing" {
 		t.Fatalf("claimed task status: %+v, %v", status, err)
 	}
 }

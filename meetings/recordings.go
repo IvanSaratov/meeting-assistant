@@ -3,7 +3,6 @@ package meetings
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,16 +27,15 @@ type RecordingConfig struct {
 	TempDir string
 }
 
-// RecordingService управляет записями встреч и профилями владельцев.
+// RecordingService управляет записями встреч.
 type RecordingService struct {
-	profiles Service
-	config   RecordingConfig
+	config RecordingConfig
 }
 
-// NewRecordingService создаёт сервис для работы с профилями и готовыми записями.
-func NewRecordingService(users UserStore, config RecordingConfig) (*RecordingService, error) {
-	if users == nil || config.Files == nil || config.Metadata == nil {
-		return nil, errors.New("user, file, and metadata stores are required")
+// NewRecordingService создаёт сервис для работы с записями встреч.
+func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
+	if config.Files == nil || config.Metadata == nil {
+		return nil, errors.New("file and metadata stores are required")
 	}
 	if config.MaxBytes < 0 {
 		return nil, errors.New("recording size limit must be non-negative")
@@ -45,21 +43,15 @@ func NewRecordingService(users UserStore, config RecordingConfig) (*RecordingSer
 	if config.MaxBytes == 0 {
 		config.MaxBytes = 5 << 20
 	}
-	return &RecordingService{profiles: Service{users: users}, config: config}, nil
-}
-
-// GetOrCreateUser находит профиль владельца или создаёт его при первом обращении.
-func (s *RecordingService) GetOrCreateUser(ctx context.Context, identity Identity) (User, error) {
-	return s.profiles.GetOrCreateUser(ctx, identity)
+	return &RecordingService{config: config}, nil
 }
 
 // AcceptRecording сохраняет оригинал и регистрирует встречу с задачей обработки.
-func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, deliveryKey string, src io.Reader) (int64, error) {
+func (s *RecordingService) AcceptRecording(ctx context.Context, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("delivery key and recording stream are required")
 	}
-	user, err := s.GetOrCreateUser(ctx, owner)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	file, err := os.CreateTemp(s.config.TempDir, "meeting-recording-*")
@@ -70,7 +62,7 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 	defer file.Close()
 
 	r := storage.RecordingRegistration{
-		OwnerID: user.ID, DeliveryKey: deliveryKey, Key: fileKey(owner, deliveryKey),
+		Key: sha256.Sum256([]byte(deliveryKey)),
 	}
 	r.Size, r.SHA256, err = copyRecording(ctx, src, file, s.config.MaxBytes)
 	if err != nil {
@@ -92,30 +84,16 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 	return id, nil
 }
 
-// OpenRecording открывает оригинал встречи владельца.
-func (s *RecordingService) OpenRecording(ctx context.Context, owner Identity, meetingID int64) (io.ReadCloser, error) {
-	user, err := s.GetOrCreateUser(ctx, owner)
-	if err != nil {
+// OpenRecording открывает оригинал встречи по её ID.
+func (s *RecordingService) OpenRecording(ctx context.Context, meetingID int64) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key, err := s.config.Metadata.FileKey(ctx, user.ID, meetingID)
+	key, err := s.config.Metadata.FileKey(ctx, meetingID)
 	if err != nil {
 		return nil, err
 	}
 	return s.config.Files.Open(ctx, key)
-}
-
-func fileKey(owner Identity, deliveryKey string) storage.FileKey {
-	hash := sha256.New()
-	for _, field := range []string{owner.Source, owner.ExternalID, deliveryKey} {
-		var length [8]byte
-		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
-		hash.Write(length[:])
-		io.WriteString(hash, field)
-	}
-	var key storage.FileKey
-	hash.Sum(key[:0])
-	return key
 }
 
 func copyRecording(ctx context.Context, src io.Reader, dst io.Writer, limit int64) (int64, [sha256.Size]byte, error) {

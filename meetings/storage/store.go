@@ -15,7 +15,7 @@ var (
 	ErrFileNotFound = errors.New("original recording not found")
 )
 
-// FileKey адресует файл одной отправки одного владельца.
+// FileKey адресует файл по ключу отправки.
 type FileKey [sha256.Size]byte
 
 // String возвращает шестнадцатеричное представление ключа.

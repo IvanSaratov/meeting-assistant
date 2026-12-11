@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 
@@ -22,25 +21,24 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 	if s == nil || s.db == nil {
 		return 0, errors.New("PostgreSQL connection pool is not configured")
 	}
-	deliveryHash := sha256.Sum256([]byte(r.DeliveryKey))
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	const insert = `INSERT INTO meetings (owner_id, delivery_hash, original_key, sha256, size_bytes)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (owner_id, delivery_hash) DO NOTHING RETURNING id`
+	const insert = `INSERT INTO meetings (original_key, sha256, size_bytes)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (original_key) DO NOTHING RETURNING id`
 	var id int64
-	err = tx.QueryRowContext(ctx, insert, r.OwnerID, deliveryHash[:], r.Key[:], r.SHA256[:], r.Size).Scan(&id)
+	err = tx.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// Отдельный запрос видит встречу, которую успела создать другая транзакция.
 		var matches bool
-		const find = `SELECT id, original_key = $3 AND sha256 = $4 AND size_bytes = $5
-			FROM meetings WHERE owner_id = $1 AND delivery_hash = $2`
-		err = tx.QueryRowContext(ctx, find, r.OwnerID, deliveryHash[:], r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
+		const find = `SELECT id, sha256 = $2 AND size_bytes = $3
+			FROM meetings WHERE original_key = $1`
+		err = tx.QueryRowContext(ctx, find, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
 		if err == nil && !matches {
 			return 0, storage.ErrFileConflict
 		}
@@ -56,15 +54,14 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 	return id, nil
 }
 
-// FileKey возвращает ключ файла только владельцу встречи.
-func (s *MetadataStore) FileKey(ctx context.Context, ownerID, meetingID int64) (storage.FileKey, error) {
+// FileKey возвращает ключ оригинала по ID встречи.
+func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.FileKey, error) {
 	var key storage.FileKey
 	if s == nil || s.db == nil {
 		return key, errors.New("PostgreSQL connection pool is not configured")
 	}
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1 AND owner_id = $2`,
-		meetingID, ownerID).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1`, meetingID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return key, storage.ErrFileNotFound
 	}
@@ -74,19 +71,19 @@ func (s *MetadataStore) FileKey(ctx context.Context, ownerID, meetingID int64) (
 	return decodeFileKey(raw)
 }
 
-// Status возвращает состояние обработки встречи её владельцу.
-func (s *MetadataStore) Status(ctx context.Context, ownerID, meetingID int64) (storage.StatusRecord, error) {
+// Status возвращает состояние обработки встречи по её ID.
+func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.StatusRecord, error) {
 	if s == nil || s.db == nil {
 		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
 	}
 	const query = `SELECT m.id, t.state, m.created_at, t.state_changed_at, t.error_message
 		FROM meetings AS m
 		JOIN processing_tasks AS t ON t.meeting_id = m.id
-		WHERE m.id = $1 AND m.owner_id = $2`
+		WHERE m.id = $1`
 	var record storage.StatusRecord
 	var changedAt sql.NullTime
 	var message sql.NullString
-	err := s.db.QueryRowContext(ctx, query, meetingID, ownerID).
+	err := s.db.QueryRowContext(ctx, query, meetingID).
 		Scan(&record.MeetingID, &record.State, &record.CreatedAt, &changedAt, &message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.StatusRecord{}, storage.ErrMeetingNotFound

@@ -16,29 +16,48 @@ CREATE TABLE recording_original_chunks (
 
 CREATE TABLE meetings (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    owner_id bigint NOT NULL REFERENCES users,
-    delivery_hash bytea NOT NULL CHECK (octet_length(delivery_hash) = 32),
     -- Оригинал может лежать на диске или в другом месте, поэтому внешнего ключа нет.
-    original_key bytea NOT NULL CHECK (octet_length(original_key) = 32),
+    original_key bytea NOT NULL UNIQUE CHECK (octet_length(original_key) = 32),
     sha256 bytea NOT NULL CHECK (octet_length(sha256) = 32),
     size_bytes bigint NOT NULL CHECK (size_bytes > 0),
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    -- У одного владельца один ключ отправки соответствует одной встрече.
-    UNIQUE (owner_id, delivery_hash)
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX meetings_owner_created_idx ON meetings (owner_id, created_at DESC, id DESC);
+CREATE INDEX meetings_created_idx ON meetings (created_at DESC, id DESC);
 
 -- У каждой встречи своя задача обработки.
 CREATE TABLE processing_tasks (
     meeting_id bigint PRIMARY KEY REFERENCES meetings,
     state text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    state_changed_at timestamptz,
+    error_message text
 );
 -- Воркер выбирает старейшую задачу в состоянии created.
 CREATE INDEX processing_tasks_state_created_idx ON processing_tasks (state, created_at, meeting_id);
 
+-- +goose StatementBegin
+CREATE FUNCTION set_task_state_changed_at() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.state_changed_at := NEW.created_at;
+    ELSIF NEW.state IS DISTINCT FROM OLD.state THEN
+        NEW.state_changed_at := clock_timestamp();
+    ELSE
+        NEW.state_changed_at := OLD.state_changed_at;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER processing_tasks_state_changed_at
+    BEFORE INSERT OR UPDATE OF state, state_changed_at ON processing_tasks
+    FOR EACH ROW EXECUTE FUNCTION set_task_state_changed_at();
+
 -- +goose Down
 DROP TABLE processing_tasks;
+DROP FUNCTION set_task_state_changed_at();
 DROP TABLE meetings;
 DROP TABLE recording_original_chunks;
 DROP TABLE recording_originals;

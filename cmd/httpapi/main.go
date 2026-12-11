@@ -6,15 +6,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 )
 
@@ -54,14 +57,16 @@ func run(
 }
 
 func newRecordingService(db *sql.DB) (*meetings.RecordingService, error) {
-	return meetings.NewRecordingService(postgres.NewUserStore(db), meetings.RecordingConfig{
+	return meetings.NewRecordingService(meetings.RecordingConfig{
 		Metadata: postgres.NewMetadataStore(db),
 		Files:    postgres.NewFileStore(db),
 	})
 }
 
 type handlers struct {
-	recordings *meetings.RecordingService
+	recordings interface {
+		OpenRecording(context.Context, int64) (io.ReadCloser, error)
+	}
 }
 
 func (h handlers) health(w http.ResponseWriter, _ *http.Request) {
@@ -69,15 +74,50 @@ func (h handlers) health(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+func (h handlers) original(w http.ResponseWriter, r *http.Request) {
+	// Открытие оригинала запускает чтение его частей из хранилища даже для HEAD.
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid meeting ID", http.StatusBadRequest)
+		return
+	}
+	original, err := h.recordings.OpenRecording(r.Context(), id)
+	if errors.Is(err, storage.ErrFileNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	defer original.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="meeting-%d-original"`, id))
+	if _, err := io.Copy(w, original); err != nil {
+		// Обрыв соединения сообщает клиенту, что оригинал получен не полностью.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (h handlers) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", h.health)
+	mux.HandleFunc("/meetings/{id}/original", h.original)
+	return mux
+}
+
 func serve(ctx context.Context, listener net.Listener, h handlers) error {
 	if ctx.Err() != nil {
 		return listener.Close()
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", h.health)
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           h.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
