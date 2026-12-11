@@ -22,7 +22,6 @@ CREATE TABLE meetings (
     original_key bytea NOT NULL CHECK (octet_length(original_key) = 32),
     sha256 bytea NOT NULL CHECK (octet_length(sha256) = 32),
     size_bytes bigint NOT NULL CHECK (size_bytes > 0),
-    format text NOT NULL CHECK (format <> ''),
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- У одного владельца один ключ отправки соответствует одной встрече.
     UNIQUE (owner_id, delivery_hash)

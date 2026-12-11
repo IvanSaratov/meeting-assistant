@@ -28,7 +28,6 @@ type RecordingRegistration struct {
 	Key         FileKey
 	SHA256      [sha256.Size]byte
 	Size        int64
-	Format      string
 }
 
 // MetadataStore хранит метаданные встреч и задач обработки.

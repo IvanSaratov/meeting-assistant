@@ -47,7 +47,7 @@ func TestRecordingRegistration(t *testing.T) {
 		t.Fatalf("repeat user registration returned %+v, want %+v", again, owner)
 	}
 	r := storage.RecordingRegistration{
-		OwnerID: owner.ID, DeliveryKey: "upload", Key: storage.FileKey{1}, Size: 1, Format: "wav",
+		OwnerID: owner.ID, DeliveryKey: "upload", Key: storage.FileKey{1}, Size: 1,
 	}
 	id := register(t, store, r)
 	changed := r
@@ -90,7 +90,7 @@ func TestRecordingRegistration(t *testing.T) {
 func TestRegistrationRollsBackWithTask(t *testing.T) {
 	db := testDB(t)
 	r := storage.RecordingRegistration{
-		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "upload", Size: 1, Format: "wav",
+		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "upload", Size: 1,
 	}
 	// Ошибка при создании задачи должна откатить и создание встречи.
 	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CHECK (state <> 'created')"); err != nil {
@@ -109,7 +109,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
 	r := storage.RecordingRegistration{
-		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "first", Key: storage.FileKey{1}, Size: 1, Format: "wav",
+		OwnerID: getUser(t, db, "owner").ID, DeliveryKey: "first", Key: storage.FileKey{1}, Size: 1,
 	}
 	first := register(t, store, r)
 	r.DeliveryKey, r.Key = "second", storage.FileKey{2}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -14,23 +13,6 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
-
-func sampleWAV(size int) []byte {
-	b := make([]byte, size)
-	copy(b, "RIFF")
-	binary.LittleEndian.PutUint32(b[4:], uint32(size-8))
-	copy(b[8:], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(b[16:], 16)
-	binary.LittleEndian.PutUint16(b[20:], 1)
-	binary.LittleEndian.PutUint16(b[22:], 1)
-	binary.LittleEndian.PutUint32(b[24:], 8000)
-	binary.LittleEndian.PutUint32(b[28:], 16000)
-	binary.LittleEndian.PutUint16(b[32:], 2)
-	binary.LittleEndian.PutUint16(b[34:], 16)
-	copy(b[36:], "data")
-	binary.LittleEndian.PutUint32(b[40:], uint32(size-44))
-	return b
-}
 
 type memoryFiles map[storage.FileKey][]byte
 
@@ -121,7 +103,7 @@ func TestRecordingUsesConfiguredStores(t *testing.T) {
 	first := recordingService(t, cfg)
 	ctx := context.Background()
 	owner := meetings.Identity{Source: "cli", ExternalID: "17"}
-	body := sampleWAV(46)
+	body := []byte("opaque recording bytes")
 	id, err := first.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +117,7 @@ func TestRecordingUsesConfiguredStores(t *testing.T) {
 	cfg.Files = make(memoryFiles)
 	independent := recordingService(t, cfg)
 	changed := bytes.Clone(body)
-	changed[44]++
+	changed[0]++
 	if _, err := independent.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); err != nil {
 		t.Fatalf("upload to independent stores: %v", err)
 	}
@@ -160,8 +142,7 @@ func TestRecordingKeysPreserveIdentityAndDeliveryBoundaries(t *testing.T) {
 		{"app", "12", "345"},
 		{"app", "12", "45"},
 	} {
-		body := sampleWAV(46)
-		body[44] = byte(i)
+		body := []byte{byte(i)}
 		owner := meetings.Identity{Source: tc.source, ExternalID: tc.externalID}
 		if _, err := service.AcceptRecording(context.Background(), owner, tc.delivery, bytes.NewReader(body)); err != nil {
 			t.Fatalf("delivery %q for owner %+v: %v", tc.delivery, owner, err)
@@ -183,18 +164,14 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			first := recordingService(t, cfg)
 			owner := meetings.Identity{Source: "cli", ExternalID: "17"}
 			other := meetings.Identity{Source: "vk", ExternalID: "17"}
-			body := sampleWAV(46)
+			body := []byte("recording A")
 			if _, err := first.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(body)); !errors.Is(err, lostReply) {
 				t.Fatalf("expected a lost reply, got %v", err)
 			}
 			second := recordingService(t, cfg)
-			changed := bytes.Clone(body)
-			changed[44]++
+			changed := []byte("recording B")
 			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrFileConflict) {
 				t.Fatalf("changed recording after failure: expected ErrFileConflict, got %v", err)
-			}
-			if _, err := second.AcceptRecording(ctx, owner, "msg-1", bytes.NewBufferString("новое содержимое")); !errors.Is(err, storage.ErrFileConflict) {
-				t.Fatalf("different format under the same key: expected ErrFileConflict, got %v", err)
 			}
 			if registry.calls != 1 {
 				t.Fatal("registration attempted after a file conflict")
@@ -235,16 +212,15 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	service := recordingService(t, meetings.RecordingConfig{Files: store, Metadata: registry, TempDir: temp})
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
 	const limit = 5 << 20
-	exact := sampleWAV(limit)
+	exact := make([]byte, limit)
 	broken := errors.New("upload interrupted")
 	for _, tc := range []struct {
 		body io.Reader
 		want error
 	}{
-		{bytes.NewReader(nil), meetings.ErrUnsupportedFormat},
-		{bytes.NewBufferString("document.txt"), meetings.ErrUnsupportedFormat},
+		{bytes.NewReader(nil), meetings.ErrRecordingEmpty},
 		{io.MultiReader(bytes.NewReader(exact), bytes.NewBufferString("x")), meetings.ErrRecordingTooLarge},
-		{io.MultiReader(bytes.NewReader(sampleWAV(46)), iotest.ErrReader(broken)), broken},
+		{io.MultiReader(bytes.NewBufferString("partial recording"), iotest.ErrReader(broken)), broken},
 	} {
 		if _, err := service.AcceptRecording(ctx, user, "key", tc.body); !errors.Is(err, tc.want) {
 			t.Fatalf("got %v, want %v", err, tc.want)
@@ -260,7 +236,7 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	if _, err := service.AcceptRecording(ctx, user, "exact", bytes.NewReader(exact)); err != nil {
 		t.Fatal(err)
 	}
-	if reg := registry.registered[0]; reg.Size != limit || reg.Format != "wav" {
+	if reg := registry.registered[0]; reg.Size != limit || reg.SHA256 != sha256.Sum256(exact) {
 		t.Fatalf("unexpected recording metadata: %+v", reg)
 	}
 }
@@ -273,25 +249,25 @@ func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
 	store := make(memoryFiles)
 	registry := &registrationProbe{}
 	service := recordingService(t, meetings.RecordingConfig{
-		Files: store, Metadata: registry, MaxBytes: 46,
+		Files: store, Metadata: registry, MaxBytes: 3,
 	})
 	user := meetings.Identity{Source: "cli", ExternalID: "7"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	src := readFunc(func(p []byte) (int, error) {
 		cancel()
-		return copy(p, sampleWAV(46)), io.EOF
+		return copy(p, "abc"), io.EOF
 	})
 	if _, err := service.AcceptRecording(ctx, user, "key", src); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation during read: expected context.Canceled, got %v", err)
 	}
-	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(48))); !errors.Is(err, meetings.ErrRecordingTooLarge) {
+	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewBufferString("abcd")); !errors.Is(err, meetings.ErrRecordingTooLarge) {
 		t.Fatalf("configured size limit: expected ErrRecordingTooLarge, got %v", err)
 	}
 	if len(store) != 0 || registry.calls != 0 {
 		t.Fatalf("after rejection: %d files, %d registrations", len(store), registry.calls)
 	}
-	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewReader(sampleWAV(46))); err != nil {
+	if _, err := service.AcceptRecording(context.Background(), user, "key", bytes.NewBufferString("abc")); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -29,11 +29,11 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 		return 0, err
 	}
 	defer tx.Rollback()
-	const insert = `INSERT INTO meetings (owner_id, delivery_hash, original_key, sha256, size_bytes, format)
-		VALUES ($1, $2, $3, $4, $5, $6)
+	const insert = `INSERT INTO meetings (owner_id, delivery_hash, original_key, sha256, size_bytes)
+		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (owner_id, delivery_hash) DO NOTHING RETURNING id`
 	var id int64
-	err = tx.QueryRowContext(ctx, insert, r.OwnerID, deliveryHash[:], r.Key[:], r.SHA256[:], r.Size, r.Format).Scan(&id)
+	err = tx.QueryRowContext(ctx, insert, r.OwnerID, deliveryHash[:], r.Key[:], r.SHA256[:], r.Size).Scan(&id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// Отдельный запрос видит встречу, которую успела создать другая транзакция.

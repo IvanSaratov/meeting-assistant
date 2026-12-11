@@ -10,13 +10,12 @@ import (
 	"os"
 	"strings"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings/internal/audio"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 var (
 	ErrRecordingTooLarge = errors.New("recording exceeds the size limit")
-	ErrUnsupportedFormat = audio.ErrUnsupported
+	ErrRecordingEmpty    = errors.New("recording is empty")
 )
 
 // RecordingConfig задаёт хранилища файлов и метаданных для приёма встреч.
@@ -77,23 +76,8 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, owner Identity, 
 	if err != nil {
 		return 0, err
 	}
-	r.Format, err = audio.Detect(file, r.Size)
-	if errors.Is(err, ErrUnsupportedFormat) {
-		// Ключ мог занять корректный оригинал ещё до сбоя регистрации встречи.
-		original, openErr := s.config.Files.Open(ctx, r.Key)
-		switch {
-		case openErr == nil:
-			original.Close()
-			return 0, storage.ErrFileConflict
-		case !errors.Is(openErr, storage.ErrFileNotFound):
-			return 0, errors.Join(err, openErr)
-		}
-	}
-	if err != nil {
-		return 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
+	if r.Size == 0 {
+		return 0, ErrRecordingEmpty
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return 0, err
