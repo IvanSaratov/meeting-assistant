@@ -78,19 +78,26 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 	}
 	const query = `SELECT m.id, t.state, m.created_at, t.state_changed_at, t.error_message
 		FROM meetings AS m
-		JOIN processing_tasks AS t ON t.meeting_id = m.id
+		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id
 		WHERE m.id = $1`
 	var record storage.StatusRecord
+	var taskState sql.NullString
 	var changedAt sql.NullTime
 	var message sql.NullString
 	err := s.db.QueryRowContext(ctx, query, meetingID).
-		Scan(&record.MeetingID, &record.State, &record.CreatedAt, &changedAt, &message)
+		Scan(&record.MeetingID, &taskState, &record.CreatedAt, &changedAt, &message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.StatusRecord{}, storage.ErrMeetingNotFound
 	}
 	if err != nil {
 		return storage.StatusRecord{}, err
 	}
+	if !taskState.Valid {
+		record.State = string(meetings.StateUploaded)
+		record.StateChangedAt = record.CreatedAt
+		return record, nil
+	}
+	record.State = taskState.String
 	record.StateChangedAt = changedAt.Time
 	if record.State == string(meetings.StateFailed) {
 		record.ErrorMessage = message.String

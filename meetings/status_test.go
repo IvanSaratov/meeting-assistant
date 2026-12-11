@@ -32,6 +32,7 @@ func TestServiceStatus(t *testing.T) {
 		want meetings.MeetingStatus
 		err  error
 	}{
+		{"uploaded", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateUploaded, CreatedAt: created, StateChangedAt: created}, nil},
 		{"created", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateCreated, CreatedAt: created, StateChangedAt: created}, nil},
 		{"failed", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateFailed, CreatedAt: created, StateChangedAt: created.Add(time.Minute), ErrorMessage: "transcription failed"}, nil},
 		{"legacy", meetings.MeetingStatus{MeetingID: meetingID, State: meetings.StateProcessing, CreatedAt: created}, nil},
@@ -77,7 +78,7 @@ func TestServiceStatusReflectsNewlyClaimedMeeting(t *testing.T) {
 		return record, nil
 	}}
 	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata})
-	check := func(id int64, state meetings.TaskState, changedAt time.Time) {
+	check := func(id int64, state meetings.MeetingState, changedAt time.Time) {
 		t.Helper()
 		got, err := service.Status(context.Background(), id)
 		want := meetings.MeetingStatus{MeetingID: id, State: state, CreatedAt: created, StateChangedAt: changedAt}

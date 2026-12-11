@@ -5,28 +5,30 @@ import (
 	"time"
 )
 
-// TaskState — состояние задачи обработки встречи.
-type TaskState string
+// MeetingState — состояние встречи с момента загрузки записи.
+type MeetingState string
 
 const (
+	// StateUploaded означает, что запись загружена и задачи обработки ещё нет.
+	StateUploaded MeetingState = "uploaded"
 	// StateCreated означает, что оригинал сохранён и задача зарегистрирована.
-	StateCreated TaskState = "created"
+	StateCreated MeetingState = "created"
 	// StateProcessing означает, что обработчик приступил к работе с записью.
-	StateProcessing TaskState = "processing"
+	StateProcessing MeetingState = "processing"
 	// StateTranscribed означает, что расшифровка сохранена.
-	StateTranscribed TaskState = "transcribed"
+	StateTranscribed MeetingState = "transcribed"
 	// StateSummarized означает, что краткая выжимка сохранена.
-	StateSummarized TaskState = "summarized"
+	StateSummarized MeetingState = "summarized"
 	// StateCompleted означает, что все этапы обработки успешно завершены.
-	StateCompleted TaskState = "completed"
+	StateCompleted MeetingState = "completed"
 	// StateFailed означает, что обработка завершилась ошибкой.
-	StateFailed TaskState = "failed"
+	StateFailed MeetingState = "failed"
 )
 
 // MeetingStatus описывает состояние обработки встречи.
 type MeetingStatus struct {
 	MeetingID int64
-	State     TaskState
+	State     MeetingState
 	CreatedAt time.Time
 	// StateChangedAt хранит время смены состояния. У старых задач оно может быть нулевым.
 	StateChangedAt time.Time
@@ -45,7 +47,7 @@ func (s *RecordingService) Status(ctx context.Context, meetingID int64) (Meeting
 	}
 	return MeetingStatus{
 		MeetingID:      record.MeetingID,
-		State:          TaskState(record.State),
+		State:          MeetingState(record.State),
 		CreatedAt:      record.CreatedAt,
 		StateChangedAt: record.StateChangedAt,
 		ErrorMessage:   record.ErrorMessage,

@@ -125,6 +125,21 @@ func TestFileKeyLooksUpMeetingByID(t *testing.T) {
 	}
 }
 
+func TestStatusOfMeetingWithoutTask(t *testing.T) {
+	db, mock := mockDatabase(t)
+	const meetingID int64 = 42
+	uploadedAt := time.Unix(1000, 0).UTC()
+	mock.ExpectQuery(`LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id WHERE m.id = \$1$`).WithArgs(meetingID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "created_at", "state_changed_at", "error_message"}).
+			AddRow(meetingID, nil, uploadedAt, nil, nil))
+
+	got, err := NewMetadataStore(db).Status(context.Background(), meetingID)
+	want := storage.StatusRecord{MeetingID: meetingID, State: "uploaded", CreatedAt: uploadedAt, StateChangedAt: uploadedAt}
+	if err != nil || got != want {
+		t.Fatalf("Status returned %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func TestStatusReadsFailureWithoutRecordedTransitionTime(t *testing.T) {
 	db, mock := mockDatabase(t)
 	const meetingID int64 = 42
