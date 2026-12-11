@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +13,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 )
 
 func main() {
@@ -18,7 +23,7 @@ func main() {
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, *addr)
+	err := run(ctx, *addr, postgres.Open, net.Listen)
 	stop()
 	if err != nil {
 		slog.Error("HTTP server failed", "error", err)
@@ -26,25 +31,51 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, addr string) error {
-	listener, err := net.Listen("tcp", addr)
+func run(
+	ctx context.Context, addr string,
+	openDB func(context.Context, string) (*sql.DB, error),
+	listen func(string, string) (net.Listener, error),
+) error {
+	db, err := openDB(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return fmt.Errorf("open PostgreSQL using DATABASE_URL: %w", err)
+	}
+	defer db.Close()
+	recordings, err := newRecordingService(db)
+	if err != nil {
+		return err
+	}
+	listener, err := listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	slog.Info("HTTP server listening", "addr", listener.Addr().String())
-	return serve(ctx, listener)
+	return serve(ctx, listener, handlers{recordings: recordings})
 }
 
-func serve(ctx context.Context, listener net.Listener) error {
+func newRecordingService(db *sql.DB) (*meetings.RecordingService, error) {
+	return meetings.NewRecordingService(postgres.NewUserStore(db), meetings.RecordingConfig{
+		Metadata: postgres.NewMetadataStore(db),
+		Files:    postgres.NewFileStore(db),
+	})
+}
+
+type handlers struct {
+	recordings *meetings.RecordingService
+}
+
+func (h handlers) health(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func serve(ctx context.Context, listener net.Listener, h handlers) error {
 	if ctx.Err() != nil {
 		return listener.Close()
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	mux.HandleFunc("GET /health", h.health)
 	server := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,

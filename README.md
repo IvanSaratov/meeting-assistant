@@ -3,19 +3,13 @@
 
 ## Запуск
 
-Как пример запуска частной реализции клиента на HTTP.
+Укажите в `DATABASE_URL` подключение к PostgreSQL с применёнными [миграциями](migrations) и запустите HTTP-сервер из корня репозитория.
 
 ```sh
-go run ./cmd/httpapi
+DATABASE_URL='postgres://meetings@127.0.0.1:5432/meetings?sslmode=disable' go run ./cmd/httpapi
 ```
 
-Так же есть пример запуска наDocker Compose. Он поднимет PostgreSQL, применит миграции и запустит тот же HTTP-сервер.
-
-```sh
-docker compose -f infra/compose.yaml up --build --wait
-```
-
-По умолчанию PostgreSQL доступен на `127.0.0.1:5432`. Имя базы, пользователь и пароль для локального запуска — `meetings`. Порты задаются через `HTTP_PORT` и `POSTGRES_PORT`, пароль при первом запуске — через `POSTGRES_PASSWORD`. [Подробнее о Compose](infra/README.md)
+Пароль можно передать через `PGPASSWORD`. Для проверки запуска выполните `curl http://127.0.0.1:8080/health`. Сервер вернёт `ok`.
 
 ## Тесты
 
