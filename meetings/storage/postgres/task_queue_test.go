@@ -45,8 +45,9 @@ func TestEnqueueConcurrentRequests(t *testing.T) {
 		t.Fatalf("got %d tasks, %d matching task %d, error %v", count, matching, first.id, err)
 	}
 	task, ok, err := queue.Claim(ctx)
-	if err != nil || !ok || task.MeetingID != meetingID {
-		t.Fatalf("Claim after Enqueue returned %+v, %t, %v", task, ok, err)
+	want := worker.Task{ID: first.id, MeetingID: meetingID, Operation: worker.OperationTranscribe}
+	if err != nil || !ok || task != want {
+		t.Fatalf("Claim after Enqueue returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
 	if _, ok, err := queue.Claim(ctx); err != nil || ok {
 		t.Fatalf("second Claim: got %t, %v; want an empty queue", ok, err)

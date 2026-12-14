@@ -3,8 +3,6 @@ package worker
 import (
 	"context"
 	"errors"
-
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 // Worker обрабатывает задачи в фоне.
@@ -27,10 +25,11 @@ var (
 	ErrTaskFailed       = errors.New("failed task requires an explicit retry")
 )
 
-// Task содержит ID встречи и ключ, по которому исполнитель открывает оригинал.
+// Task указывает, какую операцию выполнить и для какой встречи.
 type Task struct {
+	ID        int64
 	MeetingID int64
-	FileKey   storage.FileKey
+	Operation Operation
 }
 
 // TaskQueue принимает задачи на обработку и выдаёт их воркерам.

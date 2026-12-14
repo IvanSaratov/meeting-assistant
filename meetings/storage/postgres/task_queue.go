@@ -69,31 +69,24 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	defer tx.Rollback()
 
 	const query = `WITH candidate AS (
-		SELECT t.id, m.original_key
-		FROM processing_tasks AS t
-		JOIN meetings AS m ON m.id = t.meeting_id
-		WHERE t.state = $1
-		ORDER BY t.created_at, t.id
+		SELECT id FROM processing_tasks
+		WHERE state = $1
+		ORDER BY created_at, id
 		LIMIT 1
-		FOR UPDATE OF t SKIP LOCKED
+		FOR UPDATE SKIP LOCKED
 	)
 	UPDATE processing_tasks AS t
 	SET state = $2
 	FROM candidate
 	WHERE t.id = candidate.id
-	RETURNING t.meeting_id, candidate.original_key`
+	RETURNING t.id, t.meeting_id, t.operation`
 
 	var task worker.Task
-	var rawKey []byte
 	err = tx.QueryRowContext(ctx, query, meetings.StateCreated, meetings.StateProcessing).
-		Scan(&task.MeetingID, &rawKey)
+		Scan(&task.ID, &task.MeetingID, &task.Operation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return worker.Task{}, false, nil
 	}
-	if err != nil {
-		return worker.Task{}, false, err
-	}
-	task.FileKey, err = decodeFileKey(rawKey)
 	if err != nil {
 		return worker.Task{}, false, err
 	}

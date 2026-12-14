@@ -17,6 +17,7 @@ import (
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 	"github.com/lib/pq"
 	"github.com/lib/pq/pqerror"
 )
@@ -230,8 +231,9 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 	second := insertCreatedTask(t, db, id, "summarize")
 
 	task, ok, err := store.Claim(ctx)
-	if err != nil || !ok || task.MeetingID != id {
-		t.Fatalf("Claim returned %+v, %t, %v", task, ok, err)
+	want := worker.Task{ID: first, MeetingID: id, Operation: worker.OperationTranscribe}
+	if err != nil || !ok || task != want {
+		t.Fatalf("Claim returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
 	for taskID, want := range map[int64]string{first: "processing", second: "created"} {
 		var state string
@@ -245,8 +247,9 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 		t.Fatalf("status after first claim: %+v, %v", status, err)
 	}
 	task, ok, err = store.Claim(ctx)
-	if err != nil || !ok || task.MeetingID != id {
-		t.Fatalf("second claim returned %+v, %t, %v", task, ok, err)
+	want = worker.Task{ID: second, MeetingID: id, Operation: worker.OperationSummarize}
+	if err != nil || !ok || task != want {
+		t.Fatalf("second claim returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
 }
 
@@ -260,7 +263,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	r.Key = storage.FileKey{2}
 	second := register(t, store, r)
 	firstTask := insertCreatedTask(t, db, first, "transcribe")
-	insertCreatedTask(t, db, second, "transcribe")
+	secondTask := insertCreatedTask(t, db, second, "transcribe")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -276,7 +279,8 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	claimed := make(chan bool, 2)
 	claim := func() {
 		task, ok, err := store.Claim(ctx)
-		if err != nil || ok && (task.MeetingID != second || task.FileKey != r.Key) {
+		want := worker.Task{ID: secondTask, MeetingID: second, Operation: worker.OperationTranscribe}
+		if err != nil || ok && task != want {
 			t.Errorf("claim with first task locked: task=%+v, ok=%t, err=%v", task, ok, err)
 		}
 		claimed <- ok
@@ -290,7 +294,8 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if task, ok, err := store.Claim(ctx); err != nil || !ok || task.MeetingID != first {
+	want := worker.Task{ID: firstTask, MeetingID: first, Operation: worker.OperationTranscribe}
+	if task, ok, err := store.Claim(ctx); err != nil || !ok || task != want {
 		t.Fatalf("claim after releasing the lock: task=%+v, ok=%t, err=%v", task, ok, err)
 	}
 	if task, ok, err := store.Claim(ctx); err != nil || ok {

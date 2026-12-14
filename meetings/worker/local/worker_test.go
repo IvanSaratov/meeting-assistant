@@ -3,11 +3,11 @@ package local_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
@@ -20,6 +20,39 @@ func (queueFunc) Enqueue(context.Context, int64, worker.Operation) (int64, error
 
 func (f queueFunc) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return f(ctx)
+}
+
+type memoryQueue struct {
+	mu    sync.Mutex
+	tasks []worker.Task
+	next  int
+}
+
+func (q *memoryQueue) Enqueue(ctx context.Context, meetingID int64, operation worker.Operation) (int64, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	for _, task := range q.tasks {
+		if task.MeetingID == meetingID && task.Operation == operation {
+			return task.ID, nil
+		}
+	}
+	id := int64(len(q.tasks) + 1)
+	q.tasks = append(q.tasks, worker.Task{ID: id, MeetingID: meetingID, Operation: operation})
+	return id, nil
+}
+
+func (q *memoryQueue) Claim(ctx context.Context) (worker.Task, bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := ctx.Err(); err != nil || q.next == len(q.tasks) {
+		return worker.Task{}, false, err
+	}
+	task := q.tasks[q.next]
+	q.next++
+	return task, true, nil
 }
 
 func receive[T any](t *testing.T, ch <-chan T) T {
@@ -87,11 +120,40 @@ func TestNewWorkerConfiguration(t *testing.T) {
 	}
 }
 
+func TestWorkerDeliversBothOperationsForOneMeeting(t *testing.T) {
+	const meetingID = 42
+	var queue worker.TaskQueue = &memoryQueue{}
+	want := make(map[int64]worker.Operation)
+	for _, operation := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {
+		id, err := queue.Enqueue(context.Background(), meetingID, operation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[id] = operation
+	}
+
+	started := make(chan worker.Task, 2)
+	cancel, done := startWorker(t, queue, func(ctx context.Context, task worker.Task) error {
+		started <- task
+		<-ctx.Done()
+		return ctx.Err()
+	}, local.Config{Concurrency: 2})
+	for range 2 {
+		task := receive(t, started)
+		if operation, ok := want[task.ID]; !ok || task.MeetingID != meetingID || task.Operation != operation {
+			t.Fatalf("unexpected task %+v, remaining operations %v", task, want)
+		}
+		delete(want, task.ID)
+	}
+	cancel()
+	waitForExit(t, done, context.Canceled)
+}
+
 func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 	tasks := []worker.Task{
-		{MeetingID: 10, FileKey: storage.FileKey{1}},
-		{MeetingID: 20, FileKey: storage.FileKey{2}},
-		{MeetingID: 30, FileKey: storage.FileKey{3}},
+		{ID: 1, MeetingID: 10, Operation: worker.OperationTranscribe},
+		{ID: 2, MeetingID: 20, Operation: worker.OperationSummarize},
+		{ID: 3, MeetingID: 30, Operation: worker.OperationTranscribe},
 	}
 	var claims, finished atomic.Int32
 	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
@@ -137,7 +199,7 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 
 func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
 	const interval = 20 * time.Millisecond
-	task := worker.Task{MeetingID: 7, FileKey: storage.FileKey{9}}
+	task := worker.Task{ID: 9, MeetingID: 7, Operation: worker.OperationSummarize}
 	var firstPoll time.Time
 	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		if firstPoll.IsZero() {
@@ -195,7 +257,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 			queue := queueFunc(func(ctx context.Context) (worker.Task, bool, error) {
 				n := claims.Add(1)
 				if n == 1 {
-					return worker.Task{MeetingID: 1}, true, nil
+					return worker.Task{ID: 11, MeetingID: 1, Operation: worker.OperationTranscribe}, true, nil
 				}
 				select {
 				case <-started:
@@ -205,7 +267,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 				if source == "claim" {
 					return worker.Task{}, false, failure
 				}
-				return worker.Task{MeetingID: int64(n)}, true, nil
+				return worker.Task{ID: 12, MeetingID: int64(n), Operation: worker.OperationSummarize}, true, nil
 			})
 			handle := func(ctx context.Context, task worker.Task) error {
 				if task.MeetingID != 1 {
@@ -264,7 +326,7 @@ func TestRunRejectsConcurrentStartAndAllowsRestart(t *testing.T) {
 func TestRunDeliversClaimCompletedDuringCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	task := worker.Task{MeetingID: 42}
+	task := worker.Task{ID: 8, MeetingID: 42, Operation: worker.OperationTranscribe}
 	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
 		cancel(errors.New("application is shutting down"))
 		return task, true, nil

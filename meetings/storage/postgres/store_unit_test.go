@@ -11,6 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
 func mockDatabase(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
@@ -120,16 +121,30 @@ func TestFileKeyLooksUpMeetingByID(t *testing.T) {
 
 func TestClaimUpdatesByTaskID(t *testing.T) {
 	db, mock := mockDatabase(t)
-	key := storage.FileKey{7}
 	mock.ExpectBegin()
 	mock.ExpectQuery(`WHERE t\.id = candidate\.id`).
 		WithArgs(meetings.StateCreated, meetings.StateProcessing).
-		WillReturnRows(sqlmock.NewRows([]string{"meeting_id", "original_key"}).AddRow(42, key[:]))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation"}).AddRow(73, 42, "summarize"))
 	mock.ExpectCommit()
 
 	task, ok, err := NewMetadataStore(db).Claim(context.Background())
-	if err != nil || !ok || task.MeetingID != 42 || task.FileKey != key {
-		t.Fatalf("Claim returned %+v, %t, %v", task, ok, err)
+	want := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize}
+	if err != nil || !ok || task != want {
+		t.Fatalf("Claim returned %+v, %t, %v; want %+v", task, ok, err, want)
+	}
+}
+
+func TestClaimDoesNotReturnUncommittedTask(t *testing.T) {
+	db, mock := mockDatabase(t)
+	commitErr := errors.New("commit failed")
+	mock.ExpectBegin()
+	mock.ExpectQuery(`UPDATE processing_tasks`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation"}).AddRow(73, 42, "transcribe"))
+	mock.ExpectCommit().WillReturnError(commitErr)
+
+	task, ok, err := NewMetadataStore(db).Claim(context.Background())
+	if task != (worker.Task{}) || ok || !errors.Is(err, commitErr) {
+		t.Fatalf("Claim returned %+v, %t, %v; want no task and %v", task, ok, err, commitErr)
 	}
 }
 
