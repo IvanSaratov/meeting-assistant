@@ -28,12 +28,6 @@ func TestOriginalRejectsInvalidMeetingIDs(t *testing.T) {
 	}
 }
 
-type openRecordingFunc func(context.Context, int64) (io.ReadCloser, error)
-
-func (f openRecordingFunc) OpenRecording(ctx context.Context, id int64) (io.ReadCloser, error) {
-	return f(ctx, id)
-}
-
 type originalStream struct {
 	io.Reader
 	closed bool
@@ -47,12 +41,12 @@ func (s *originalStream) Close() error {
 func TestOriginalDownloadsExactBytes(t *testing.T) {
 	want := []byte{0, 0xff, '\r', '\n', 1}
 	stream := &originalStream{Reader: bytes.NewReader(want)}
-	h := handlers{recordings: openRecordingFunc(func(ctx context.Context, id int64) (io.ReadCloser, error) {
+	h := handlers{recordings: recordingStub{open: func(ctx context.Context, id int64) (io.ReadCloser, error) {
 		if id != 42 {
 			return nil, storage.ErrFileNotFound
 		}
 		return stream, nil
-	})}
+	}}}
 	w := httptest.NewRecorder()
 	h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/meetings/42/original", nil))
 	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) || !stream.closed {
@@ -77,9 +71,9 @@ func TestOriginalHandlesOpenErrors(t *testing.T) {
 		{"internal", errors.New("private backend detail"), http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := handlers{recordings: openRecordingFunc(func(context.Context, int64) (io.ReadCloser, error) {
+			h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
 				return nil, tc.err
-			})}
+			}}}
 			w := httptest.NewRecorder()
 			h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/meetings/42/original", nil))
 			if w.Code != tc.status || strings.Contains(w.Body.String(), "private backend detail") {
@@ -91,9 +85,9 @@ func TestOriginalHandlesOpenErrors(t *testing.T) {
 
 func TestOriginalAbortsTruncatedDownload(t *testing.T) {
 	stream := &originalStream{Reader: io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))}
-	h := handlers{recordings: openRecordingFunc(func(context.Context, int64) (io.ReadCloser, error) {
+	h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
 		return stream, nil
-	})}
+	}}}
 	defer func() {
 		if r := recover(); r != http.ErrAbortHandler || !stream.closed {
 			t.Fatalf("panic = %v, closed = %v", r, stream.closed)
@@ -103,10 +97,10 @@ func TestOriginalAbortsTruncatedDownload(t *testing.T) {
 }
 
 func TestOriginalOnlyOpensForGet(t *testing.T) {
-	h := handlers{recordings: openRecordingFunc(func(context.Context, int64) (io.ReadCloser, error) {
+	h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
 		t.Fatal("unexpected lookup for an unsupported method")
 		return nil, nil
-	})}
+	}}}
 	for _, method := range []string{http.MethodHead, http.MethodPost} {
 		w := httptest.NewRecorder()
 		h.routes().ServeHTTP(w, httptest.NewRequest(method, "/meetings/42/original", nil))

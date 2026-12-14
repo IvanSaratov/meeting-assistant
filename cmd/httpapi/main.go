@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,6 +67,7 @@ func newRecordingService(db *sql.DB) (*meetings.RecordingService, error) {
 
 type handlers struct {
 	recordings interface {
+		AcceptRecording(context.Context, string, io.Reader) (int64, error)
 		OpenRecording(context.Context, int64) (io.ReadCloser, error)
 	}
 }
@@ -72,6 +75,29 @@ type handlers struct {
 func (h handlers) health(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" {
+		http.Error(w, "expected one non-empty Idempotency-Key header", http.StatusBadRequest)
+		return
+	}
+
+	id, err := h.recordings.AcceptRecording(r.Context(), keys[0], r.Body)
+	switch {
+	case err == nil:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int64{"meeting_id": id})
+	case errors.Is(err, meetings.ErrRecordingEmpty):
+		http.Error(w, meetings.ErrRecordingEmpty.Error(), http.StatusBadRequest)
+	case errors.Is(err, meetings.ErrRecordingTooLarge):
+		http.Error(w, meetings.ErrRecordingTooLarge.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, storage.ErrFileConflict):
+		http.Error(w, storage.ErrFileConflict.Error(), http.StatusConflict)
+	default:
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	}
 }
 
 func (h handlers) original(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +133,7 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 func (h handlers) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
+	mux.HandleFunc("POST /meetings", h.upload)
 	mux.HandleFunc("/meetings/{id}/original", h.original)
 	return mux
 }

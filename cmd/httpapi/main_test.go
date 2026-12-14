@@ -15,6 +15,19 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 )
 
+type recordingStub struct {
+	open   func(context.Context, int64) (io.ReadCloser, error)
+	accept func(context.Context, string, io.Reader) (int64, error)
+}
+
+func (s recordingStub) OpenRecording(ctx context.Context, id int64) (io.ReadCloser, error) {
+	return s.open(ctx, id)
+}
+
+func (s recordingStub) AcceptRecording(ctx context.Context, key string, src io.Reader) (int64, error) {
+	return s.accept(ctx, key, src)
+}
+
 func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	err := run(context.Background(), "invalid address", postgres.Open, net.Listen)
