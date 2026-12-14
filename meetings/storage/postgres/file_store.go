@@ -12,7 +12,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// FileStore публикует исходные байты в PostgreSQL порциями в одной транзакции.
+// FileStore записывает файлы встречи по частям в одной транзакции.
 type FileStore struct{ db *sql.DB }
 
 var _ storage.FileStore = (*FileStore)(nil)
@@ -39,7 +39,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		return err
 	}
 	if inserted == 0 {
-		// При повторной отправке сверяем уже сохранённый оригинал.
+		// При повторной записи сверяем уже сохранённый файл.
 		var matches bool
 		err := tx.QueryRowContext(ctx, `SELECT sha256 = $2 AND size_bytes = $3 FROM recording_originals WHERE original_key = $1`,
 			key[:], digest[:], size).Scan(&matches)
@@ -68,7 +68,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 			break
 		}
 		if int64(len(chunk)) > size-written {
-			return errors.New("original recording exceeds the declared size")
+			return errors.New("file exceeds the declared size")
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO recording_original_chunks (original_key, part, payload) VALUES ($1, $2, $3)`,
 			key[:], part, chunk)
@@ -83,7 +83,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		}
 	}
 	if written != size || !bytes.Equal(hash.Sum(nil), digest[:]) {
-		return errors.New("original recording size or checksum changed")
+		return errors.New("file size or checksum changed")
 	}
 	return tx.Commit()
 }

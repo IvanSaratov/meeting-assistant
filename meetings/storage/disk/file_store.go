@@ -12,14 +12,14 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// FileStore публикует неизменяемые файлы по ключу записи.
+// FileStore хранит неизменяемые файлы в одном каталоге.
 type FileStore struct {
 	dir string
 }
 
 var _ storage.FileStore = (*FileStore)(nil)
 
-// NewFileStore открывает или создаёт доверенный каталог для оригиналов.
+// NewFileStore открывает или создаёт доверенный каталог для файлов встречи.
 // Файловая система должна поддерживать жёсткие ссылки и синхронизацию каталога.
 func NewFileStore(dir string) (*FileStore, error) {
 	if dir == "" {
@@ -35,7 +35,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 	return &FileStore{dir: dir}, nil
 }
 
-// Put атомарно публикует оригинал или проверяет совпадение при повторе.
+// Put атомарно публикует файл или проверяет совпадение при повторе.
 func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -103,7 +103,7 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, dige
 	return nil
 }
 
-// Open открывает оригинал с начала.
+// Open открывает файл с начала.
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
