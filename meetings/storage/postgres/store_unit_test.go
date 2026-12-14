@@ -118,11 +118,26 @@ func TestFileKeyLooksUpMeetingByID(t *testing.T) {
 	}
 }
 
+func TestClaimUpdatesByTaskID(t *testing.T) {
+	db, mock := mockDatabase(t)
+	key := storage.FileKey{7}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`WHERE t\.id = candidate\.id`).
+		WithArgs(meetings.StateCreated, meetings.StateProcessing).
+		WillReturnRows(sqlmock.NewRows([]string{"meeting_id", "original_key"}).AddRow(42, key[:]))
+	mock.ExpectCommit()
+
+	task, ok, err := NewMetadataStore(db).Claim(context.Background())
+	if err != nil || !ok || task.MeetingID != 42 || task.FileKey != key {
+		t.Fatalf("Claim returned %+v, %t, %v", task, ok, err)
+	}
+}
+
 func TestStatusOfMeetingWithoutTask(t *testing.T) {
 	db, mock := mockDatabase(t)
 	const meetingID int64 = 42
 	uploadedAt := time.Unix(1000, 0).UTC()
-	mock.ExpectQuery(`LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id WHERE m.id = \$1$`).WithArgs(meetingID).
+	mock.ExpectQuery(`LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id WHERE m.id = \$1`).WithArgs(meetingID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "created_at", "state_changed_at", "error_message"}).
 			AddRow(meetingID, nil, uploadedAt, nil, nil))
 
@@ -138,7 +153,7 @@ func TestStatusReadsFailureWithoutRecordedTransitionTime(t *testing.T) {
 	const meetingID int64 = 42
 	want := storage.StatusRecord{MeetingID: meetingID, CreatedAt: time.Now().UTC(),
 		State: string(meetings.StateFailed), ErrorMessage: "timeout"}
-	mock.ExpectQuery(`WHERE m.id = \$1$`).WithArgs(meetingID).
+	mock.ExpectQuery(`WHERE m.id = \$1`).WithArgs(meetingID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "created_at", "state_changed_at", "error_message"}).
 			AddRow(meetingID, want.State, want.CreatedAt, nil, want.ErrorMessage))
 	got, err := NewMetadataStore(db).Status(context.Background(), meetingID)

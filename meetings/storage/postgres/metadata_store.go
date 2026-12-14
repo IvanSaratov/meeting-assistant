@@ -64,7 +64,7 @@ func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.F
 	return decodeFileKey(raw)
 }
 
-// Status возвращает состояние обработки встречи по её ID.
+// Status возвращает статус встречи по последнему известному изменению задачи.
 func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.StatusRecord, error) {
 	if s == nil || s.db == nil {
 		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
@@ -72,7 +72,9 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 	const query = `SELECT m.id, t.state, m.created_at, t.state_changed_at, t.error_message
 		FROM meetings AS m
 		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id
-		WHERE m.id = $1`
+		WHERE m.id = $1
+		ORDER BY t.state_changed_at DESC NULLS LAST, t.id DESC
+		LIMIT 1`
 	var record storage.StatusRecord
 	var taskState sql.NullString
 	var changedAt sql.NullTime

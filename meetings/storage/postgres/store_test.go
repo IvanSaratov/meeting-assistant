@@ -17,6 +17,8 @@ import (
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 )
 
 func register(t *testing.T, store *MetadataStore, recording storage.RecordingRegistration) int64 {
@@ -28,11 +30,15 @@ func register(t *testing.T, store *MetadataStore, recording storage.RecordingReg
 	return id
 }
 
-func insertCreatedTask(t *testing.T, db *sql.DB, id int64) {
+func insertCreatedTask(t *testing.T, db *sql.DB, meetingID int64, operation string) int64 {
 	t.Helper()
-	if _, err := db.Exec("INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, 'created')", id); err != nil {
+	const insert = `INSERT INTO processing_tasks (meeting_id, operation, state)
+		VALUES ($1, $2, 'created') RETURNING id`
+	var id int64
+	if err := db.QueryRow(insert, meetingID, operation).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
+	return id
 }
 
 func TestRecordingRegistration(t *testing.T) {
@@ -62,11 +68,11 @@ func TestRecordingRegistration(t *testing.T) {
 	if err != nil || status.MeetingID != id || status.State != "uploaded" || status.CreatedAt.IsZero() || !status.StateChangedAt.Equal(status.CreatedAt) {
 		t.Fatalf("new meeting status: %+v, %v", status, err)
 	}
-	insertCreatedTask(t, db, id)
+	taskID := insertCreatedTask(t, db, id, "transcribe")
 	if status, err := store.Status(ctx, id); err != nil || status.State != "created" || status.StateChangedAt.IsZero() {
 		t.Fatalf("new task status: %+v, %v", status, err)
 	}
-	if _, err := db.Exec("UPDATE processing_tasks SET state = 'failed', error_message = 'timeout' WHERE meeting_id = $1", id); err != nil {
+	if _, err := db.Exec("UPDATE processing_tasks SET state = 'failed', error_message = 'timeout' WHERE id = $1", taskID); err != nil {
 		t.Fatal(err)
 	}
 	if again := register(t, store, r); again != id {
@@ -76,7 +82,7 @@ func TestRecordingRegistration(t *testing.T) {
 	if err != nil || status.State != "failed" || status.ErrorMessage != "timeout" || status.StateChangedAt.Before(status.CreatedAt) {
 		t.Fatalf("status after failure and repeat registration: %+v, %v", status, err)
 	}
-	if _, err := db.Exec("UPDATE processing_tasks SET error_message = NULL WHERE meeting_id = $1", id); err != nil {
+	if _, err := db.Exec("UPDATE processing_tasks SET error_message = NULL WHERE id = $1", taskID); err != nil {
 		t.Fatal(err)
 	}
 	if status, err := store.Status(ctx, id); err != nil || status.ErrorMessage != "no failure reason was recorded" {
@@ -133,6 +139,60 @@ func TestConcurrentRecordingUploads(t *testing.T) {
 	}
 }
 
+func TestOneTaskPerMeetingOperation(t *testing.T) {
+	db := testDB(t)
+	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	transcribe := insertCreatedTask(t, db, id, "transcribe")
+	summarize := insertCreatedTask(t, db, id, "summarize")
+	if transcribe == summarize {
+		t.Fatalf("both operations have the same task ID %d", transcribe)
+	}
+
+	for _, tc := range []struct {
+		operation string
+		want      pqerror.Code
+	}{
+		{"transcribe", pqerror.UniqueViolation},
+		{"unknown", pqerror.CheckViolation},
+	} {
+		_, err := db.Exec(`INSERT INTO processing_tasks (meeting_id, operation, state)
+			VALUES ($1, $2, 'failed')`, id, tc.operation)
+		var pgErr *pq.Error
+		if !errors.As(err, &pgErr) || pgErr.Code != tc.want {
+			t.Errorf("inserting %q: got %v, want SQLSTATE %s", tc.operation, err, tc.want)
+		}
+	}
+}
+
+func TestClaimOnlyChangesSelectedTask(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	first := insertCreatedTask(t, db, id, "transcribe")
+	second := insertCreatedTask(t, db, id, "summarize")
+
+	task, ok, err := store.Claim(ctx)
+	if err != nil || !ok || task.MeetingID != id {
+		t.Fatalf("Claim returned %+v, %t, %v", task, ok, err)
+	}
+	for taskID, want := range map[int64]string{first: "processing", second: "created"} {
+		var state string
+		err := db.QueryRow("SELECT state FROM processing_tasks WHERE id = $1", taskID).Scan(&state)
+		if err != nil || state != want {
+			t.Fatalf("task %d: got %q, %v; want %q", taskID, state, err, want)
+		}
+	}
+	status, err := store.Status(ctx, id)
+	if err != nil || status.State != "processing" {
+		t.Fatalf("status after first claim: %+v, %v", status, err)
+	}
+	task, ok, err = store.Claim(ctx)
+	if err != nil || !ok || task.MeetingID != id {
+		t.Fatalf("second claim returned %+v, %t, %v", task, ok, err)
+	}
+}
+
 func TestClaimSkipsLockedTask(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
@@ -142,8 +202,8 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	first := register(t, store, r)
 	r.Key = storage.FileKey{2}
 	second := register(t, store, r)
-	insertCreatedTask(t, db, first)
-	insertCreatedTask(t, db, second)
+	firstTask := insertCreatedTask(t, db, first, "transcribe")
+	insertCreatedTask(t, db, second, "transcribe")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -152,7 +212,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "SELECT meeting_id FROM processing_tasks WHERE meeting_id = $1 FOR UPDATE", first); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM processing_tasks WHERE id = $1 FOR UPDATE", firstTask); err != nil {
 		t.Fatal(err)
 	}
 	// Первая задача заблокирована, за вторую конкурируют два воркера.

@@ -24,16 +24,19 @@ CREATE TABLE meetings (
 );
 CREATE INDEX meetings_created_idx ON meetings (created_at DESC, id DESC);
 
--- У встречи может быть одна задача обработки.
+-- Для каждой операции храним одну текущую задачу встречи.
 CREATE TABLE processing_tasks (
-    meeting_id bigint PRIMARY KEY REFERENCES meetings,
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    meeting_id bigint NOT NULL REFERENCES meetings,
+    operation text NOT NULL CHECK (operation IN ('transcribe', 'summarize')),
     state text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     state_changed_at timestamptz,
-    error_message text
+    error_message text,
+    UNIQUE (meeting_id, operation)
 );
 -- Воркер выбирает старейшую задачу в состоянии created.
-CREATE INDEX processing_tasks_state_created_idx ON processing_tasks (state, created_at, meeting_id);
+CREATE INDEX processing_tasks_state_created_idx ON processing_tasks (state, created_at, id);
 
 -- +goose StatementBegin
 CREATE FUNCTION set_task_state_changed_at() RETURNS trigger
