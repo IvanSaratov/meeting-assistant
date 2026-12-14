@@ -23,6 +23,7 @@ var (
 	ErrInvalidOperation = errors.New("invalid meeting operation")
 	ErrTaskCompleted    = errors.New("task already completed")
 	ErrTaskFailed       = errors.New("failed task requires an explicit retry")
+	ErrTaskNotActive    = errors.New("task attempt is no longer active")
 )
 
 // Task указывает, какую операцию выполнить и для какой встречи.
@@ -30,6 +31,8 @@ type Task struct {
 	ID        int64
 	MeetingID int64
 	Operation Operation
+	// Attempt увеличивается при каждой выдаче этой задачи воркеру.
+	Attempt int64
 }
 
 // TaskQueue принимает задачи на обработку и выдаёт их воркерам.

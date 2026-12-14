@@ -11,6 +11,18 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
+// CompleteTask публикует результат задачи после успешной записи текста.
+func (s *RecordingService) CompleteTask(ctx context.Context, task worker.Task, text string) error {
+	key, err := s.saveText(ctx, task, text)
+	if err != nil {
+		return err
+	}
+	if err := s.config.Metadata.CompleteTask(ctx, task, key); err != nil {
+		return fmt.Errorf("complete task %d: %w", task.ID, err)
+	}
+	return nil
+}
+
 // saveText сохраняет неизменяемый результат до его привязки к встрече.
 func (s *RecordingService) saveText(ctx context.Context, task worker.Task, text string) (storage.FileKey, error) {
 	if err := ctx.Err(); err != nil {

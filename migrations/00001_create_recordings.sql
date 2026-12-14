@@ -30,6 +30,8 @@ CREATE TABLE processing_tasks (
     meeting_id bigint NOT NULL REFERENCES meetings,
     operation text NOT NULL CHECK (operation IN ('transcribe', 'summarize')),
     state text NOT NULL,
+    attempt bigint NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    result_key bytea CHECK (octet_length(result_key) = 32),
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     state_changed_at timestamptz,
     error_message text,
@@ -38,6 +40,7 @@ CREATE TABLE processing_tasks (
         OR (operation = 'transcribe' AND state = 'transcribed')
         OR (operation = 'summarize' AND state = 'summarized')
     ),
+    CHECK ((state IN ('transcribed', 'summarized')) = (result_key IS NOT NULL)),
     UNIQUE (meeting_id, operation)
 );
 -- Воркер выбирает старейшую задачу в состоянии created.

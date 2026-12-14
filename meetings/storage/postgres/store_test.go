@@ -107,8 +107,9 @@ func TestMeetingStatusWithBothOperations(t *testing.T) {
 	db := testDB(t)
 	service := recordingService(t, db)
 	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
-	_, err := db.Exec(`INSERT INTO processing_tasks (meeting_id, operation, state, error_message)
-		VALUES ($1, 'transcribe', 'transcribed', NULL), ($1, 'summarize', 'failed', 'timeout')`, id)
+	transcriptKey, summaryKey := storage.FileKey{2}, storage.FileKey{3}
+	_, err := db.Exec(`INSERT INTO processing_tasks (meeting_id, operation, state, error_message, result_key)
+		VALUES ($1, 'transcribe', 'transcribed', NULL, $2), ($1, 'summarize', 'failed', 'timeout', NULL)`, id, transcriptKey[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +121,8 @@ func TestMeetingStatusWithBothOperations(t *testing.T) {
 		t.Fatalf("status after summary failure: %+v, %v", status, err)
 	}
 	transcription := status.Transcription
-	_, err = db.Exec(`UPDATE processing_tasks SET state = 'summarized', error_message = NULL
-		WHERE meeting_id = $1 AND operation = 'summarize'`, id)
+	_, err = db.Exec(`UPDATE processing_tasks SET state = 'summarized', error_message = NULL, result_key = $2
+		WHERE meeting_id = $1 AND operation = 'summarize'`, id, summaryKey[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,19 +203,29 @@ func TestOneTaskPerMeetingOperation(t *testing.T) {
 	}
 }
 
-func TestTaskRejectsStatesOfMeetingOrOtherOperation(t *testing.T) {
+func TestTaskRejectsInvalidStateOrResult(t *testing.T) {
 	db := testDB(t)
 	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	insertCreatedTask(t, db, id, "transcribe")
 	insertCreatedTask(t, db, id, "summarize")
-	for _, tc := range []struct{ operation, state string }{
-		{"transcribe", ""},
-		{"transcribe", "completed"},
-		{"transcribe", "summarized"},
-		{"summarize", "transcribed"},
+	key := storage.FileKey{2}
+	for _, tc := range []struct {
+		operation, state string
+		result           []byte
+	}{
+		{"transcribe", "", nil},
+		{"transcribe", "completed", nil},
+		{"transcribe", "summarized", key[:]},
+		{"summarize", "transcribed", key[:]},
+		{"transcribe", "transcribed", nil},
+		{"summarize", "summarized", nil},
+		{"transcribe", "transcribed", key[:1]},
+		{"transcribe", "failed", key[:]},
+		{"summarize", "processing", key[:]},
+		{"transcribe", "created", key[:]},
 	} {
-		_, err := db.Exec(`UPDATE processing_tasks SET state = $3
-			WHERE meeting_id = $1 AND operation = $2`, id, tc.operation, tc.state)
+		_, err := db.Exec(`UPDATE processing_tasks SET state = $3, result_key = $4
+			WHERE meeting_id = $1 AND operation = $2`, id, tc.operation, tc.state, tc.result)
 		var pgErr *pq.Error
 		if !errors.As(err, &pgErr) || pgErr.Code != pqerror.CheckViolation {
 			t.Errorf("%s task with state %q: got %v, want check violation", tc.operation, tc.state, err)
@@ -231,7 +242,7 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 	second := insertCreatedTask(t, db, id, "summarize")
 
 	task, ok, err := store.Claim(ctx)
-	want := worker.Task{ID: first, MeetingID: id, Operation: worker.OperationTranscribe}
+	want := worker.Task{ID: first, MeetingID: id, Operation: worker.OperationTranscribe, Attempt: 1}
 	if err != nil || !ok || task != want {
 		t.Fatalf("Claim returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
@@ -247,7 +258,7 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 		t.Fatalf("status after first claim: %+v, %v", status, err)
 	}
 	task, ok, err = store.Claim(ctx)
-	want = worker.Task{ID: second, MeetingID: id, Operation: worker.OperationSummarize}
+	want = worker.Task{ID: second, MeetingID: id, Operation: worker.OperationSummarize, Attempt: 1}
 	if err != nil || !ok || task != want {
 		t.Fatalf("second claim returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
@@ -279,7 +290,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	claimed := make(chan bool, 2)
 	claim := func() {
 		task, ok, err := store.Claim(ctx)
-		want := worker.Task{ID: secondTask, MeetingID: second, Operation: worker.OperationTranscribe}
+		want := worker.Task{ID: secondTask, MeetingID: second, Operation: worker.OperationTranscribe, Attempt: 1}
 		if err != nil || ok && task != want {
 			t.Errorf("claim with first task locked: task=%+v, ok=%t, err=%v", task, ok, err)
 		}
@@ -294,7 +305,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	want := worker.Task{ID: firstTask, MeetingID: first, Operation: worker.OperationTranscribe}
+	want := worker.Task{ID: firstTask, MeetingID: first, Operation: worker.OperationTranscribe, Attempt: 1}
 	if task, ok, err := store.Claim(ctx); err != nil || !ok || task != want {
 		t.Fatalf("claim after releasing the lock: task=%+v, ok=%t, err=%v", task, ok, err)
 	}

@@ -45,7 +45,7 @@ func TestEnqueueConcurrentRequests(t *testing.T) {
 		t.Fatalf("got %d tasks, %d matching task %d, error %v", count, matching, first.id, err)
 	}
 	task, ok, err := queue.Claim(ctx)
-	want := worker.Task{ID: first.id, MeetingID: meetingID, Operation: worker.OperationTranscribe}
+	want := worker.Task{ID: first.id, MeetingID: meetingID, Operation: worker.OperationTranscribe, Attempt: 1}
 	if err != nil || !ok || task != want {
 		t.Fatalf("Claim after Enqueue returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
@@ -95,17 +95,20 @@ func TestEnqueuePreservesExistingTask(t *testing.T) {
 	ctx := context.Background()
 	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	taskID := insertCreatedTask(t, db, id, "transcribe")
+	key := storage.FileKey{2}
 	for _, tc := range []struct {
 		state   string
 		reason  string
+		result  []byte
 		wantID  int64
 		wantErr error
 	}{
-		{"processing", "", taskID, nil},
-		{"failed", "timeout", 0, worker.ErrTaskFailed},
-		{"transcribed", "", 0, worker.ErrTaskCompleted},
+		{"processing", "", nil, taskID, nil},
+		{"failed", "timeout", nil, 0, worker.ErrTaskFailed},
+		{"transcribed", "", key[:], 0, worker.ErrTaskCompleted},
 	} {
-		if _, err := db.Exec("UPDATE processing_tasks SET state = $1, error_message = $2 WHERE id = $3", tc.state, tc.reason, taskID); err != nil {
+		if _, err := db.Exec(`UPDATE processing_tasks SET state = $1, error_message = $2, result_key = $3
+			WHERE id = $4`, tc.state, tc.reason, tc.result, taskID); err != nil {
 			t.Fatal(err)
 		}
 		before, err := store.Status(ctx, id)
@@ -185,5 +188,35 @@ func TestEnqueueRejectsInvalidOperation(t *testing.T) {
 	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, "unknown")
 	if id != 0 || !errors.Is(err, worker.ErrInvalidOperation) {
 		t.Fatalf("Enqueue returned %d, %v; want ErrInvalidOperation", id, err)
+	}
+}
+
+func TestFinishTask(t *testing.T) {
+	const activeAttempt = `attempt = \$4 AND state = 'processing'`
+	ctx := context.Background()
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
+	key := storage.FileKey{1}
+	mock.ExpectExec(activeAttempt).
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "summarized", key[:], "").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.CompleteTask(ctx, task, key); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectExec(activeAttempt).
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "failed", []byte(nil), "timeout").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := store.FailTask(ctx, task, "timeout"); !errors.Is(err, worker.ErrTaskNotActive) {
+		t.Fatalf("late failure: got %v, want ErrTaskNotActive", err)
+	}
+
+	task.Operation = worker.OperationTranscribe
+	dbErr := errors.New("update failed")
+	mock.ExpectExec(activeAttempt).
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "transcribed", key[:], "").
+		WillReturnError(dbErr)
+	if err := store.CompleteTask(ctx, task, key); !errors.Is(err, dbErr) {
+		t.Fatalf("database error: got %v, want %v", err, dbErr)
 	}
 }

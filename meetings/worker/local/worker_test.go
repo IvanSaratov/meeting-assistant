@@ -51,6 +51,7 @@ func (q *memoryQueue) Claim(ctx context.Context) (worker.Task, bool, error) {
 		return worker.Task{}, false, err
 	}
 	task := q.tasks[q.next]
+	task.Attempt = 1
 	q.next++
 	return task, true, nil
 }
@@ -140,7 +141,7 @@ func TestWorkerDeliversBothOperationsForOneMeeting(t *testing.T) {
 	}, local.Config{Concurrency: 2})
 	for range 2 {
 		task := receive(t, started)
-		if operation, ok := want[task.ID]; !ok || task.MeetingID != meetingID || task.Operation != operation {
+		if operation, ok := want[task.ID]; !ok || task.MeetingID != meetingID || task.Operation != operation || task.Attempt != 1 {
 			t.Fatalf("unexpected task %+v, remaining operations %v", task, want)
 		}
 		delete(want, task.ID)

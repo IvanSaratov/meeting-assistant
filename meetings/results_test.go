@@ -97,3 +97,60 @@ func TestSaveTextDoesNotReturnKeyOnError(t *testing.T) {
 		}
 	}
 }
+
+type resultMetadata struct {
+	storage.MetadataStore
+	complete func(worker.Task, storage.FileKey) error
+}
+
+func (m resultMetadata) CompleteTask(_ context.Context, task worker.Task, key storage.FileKey) error {
+	return m.complete(task, key)
+}
+
+func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
+	ctx := context.Background()
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
+	const text = "Первая строка.\nПоследняя строка.\n"
+	files, err := disk.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("write failed")
+	dbErr := errors.New("database response lost")
+	for _, tc := range []struct {
+		name      string
+		files     storage.FileStore
+		dbErr     error
+		wantErr   error
+		wantCalls int
+	}{
+		{"write failed", failedTextStore{err: writeErr}, nil, writeErr, 0},
+		{"database error", files, dbErr, dbErr, 1},
+		{"success", files, nil, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			metadata := resultMetadata{complete: func(got worker.Task, key storage.FileKey) error {
+				calls++
+				if got != task {
+					t.Fatalf("publishing for task %+v, want %+v", got, task)
+				}
+				file, err := files.Open(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				if err != nil || string(data) != text {
+					t.Fatalf("at publication: got %q, %v; want %q", data, err, text)
+				}
+				return tc.dbErr
+			}}
+			service := RecordingService{config: RecordingConfig{Files: tc.files, Metadata: metadata}}
+			err := service.CompleteTask(ctx, task, text)
+			if !errors.Is(err, tc.wantErr) || calls != tc.wantCalls {
+				t.Fatalf("got %v and %d publications, want %v and %d", err, calls, tc.wantErr, tc.wantCalls)
+			}
+		})
+	}
+}

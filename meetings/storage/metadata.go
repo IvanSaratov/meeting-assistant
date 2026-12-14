@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"time"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
 // ErrMeetingNotFound означает, что встреча отсутствует.
@@ -40,4 +42,8 @@ type MetadataStore interface {
 	FileKey(ctx context.Context, meetingID int64) (FileKey, error)
 	// Status читает статус встречи по её ID.
 	Status(ctx context.Context, meetingID int64) (StatusRecord, error)
+	// CompleteTask привязывает сохранённый результат и завершает текущую попытку.
+	CompleteTask(ctx context.Context, task worker.Task, key FileKey) error
+	// FailTask записывает ошибку только для текущей попытки.
+	FailTask(ctx context.Context, task worker.Task, reason string) error
 }

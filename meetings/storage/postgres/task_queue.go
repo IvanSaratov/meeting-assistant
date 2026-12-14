@@ -76,14 +76,14 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 		FOR UPDATE SKIP LOCKED
 	)
 	UPDATE processing_tasks AS t
-	SET state = $2
+	SET state = $2, attempt = t.attempt + 1
 	FROM candidate
 	WHERE t.id = candidate.id
-	RETURNING t.id, t.meeting_id, t.operation`
+	RETURNING t.id, t.meeting_id, t.operation, t.attempt`
 
 	var task worker.Task
 	err = tx.QueryRowContext(ctx, query, meetings.StateCreated, meetings.StateProcessing).
-		Scan(&task.ID, &task.MeetingID, &task.Operation)
+		Scan(&task.ID, &task.MeetingID, &task.Operation, &task.Attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return worker.Task{}, false, nil
 	}
@@ -94,4 +94,49 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 		return worker.Task{}, false, err
 	}
 	return task, true, nil
+}
+
+// CompleteTask сохраняет ключ результата и статус готовности одним обновлением.
+func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, key storage.FileKey) error {
+	var state meetings.MeetingState
+	switch task.Operation {
+	case worker.OperationTranscribe:
+		state = meetings.StateTranscribed
+	case worker.OperationSummarize:
+		state = meetings.StateSummarized
+	default:
+		return worker.ErrInvalidOperation
+	}
+	return s.finishTask(ctx, task, state, key[:], "")
+}
+
+// FailTask сохраняет причину ошибки текущей попытки.
+func (s *MetadataStore) FailTask(ctx context.Context, task worker.Task, reason string) error {
+	return s.finishTask(ctx, task, meetings.StateFailed, nil, reason)
+}
+
+func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, key []byte, reason string) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL connection pool is not configured")
+	}
+	if task.Attempt < 1 {
+		return worker.ErrTaskNotActive
+	}
+	// После повтора меняется номер попытки, а после успешного коммита — состояние.
+	const query = `UPDATE processing_tasks
+		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
+		WHERE id = $1 AND meeting_id = $2 AND operation = $3
+			AND attempt = $4 AND state = 'processing'`
+	result, err := s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return worker.ErrTaskNotActive
+	}
+	return nil
 }

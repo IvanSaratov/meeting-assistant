@@ -124,11 +124,11 @@ func TestClaimUpdatesByTaskID(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`WHERE t\.id = candidate\.id`).
 		WithArgs(meetings.StateCreated, meetings.StateProcessing).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation"}).AddRow(73, 42, "summarize"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(73, 42, "summarize", 2))
 	mock.ExpectCommit()
 
 	task, ok, err := NewMetadataStore(db).Claim(context.Background())
-	want := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize}
+	want := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
 	if err != nil || !ok || task != want {
 		t.Fatalf("Claim returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
@@ -139,7 +139,7 @@ func TestClaimDoesNotReturnUncommittedTask(t *testing.T) {
 	commitErr := errors.New("commit failed")
 	mock.ExpectBegin()
 	mock.ExpectQuery(`UPDATE processing_tasks`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation"}).AddRow(73, 42, "transcribe"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(73, 42, "transcribe", 1))
 	mock.ExpectCommit().WillReturnError(commitErr)
 
 	task, ok, err := NewMetadataStore(db).Claim(context.Background())

@@ -41,6 +41,7 @@ func (files memoryFiles) Open(_ context.Context, key storage.FileKey) (io.ReadCl
 
 // Имитирует потерю ответа на регистрацию до или после фиксации встречи.
 type registrationProbe struct {
+	storage.MetadataStore
 	calls                 int
 	failBefore, failAfter bool
 	registered            []storage.RecordingRegistration
@@ -72,10 +73,6 @@ func (r *registrationProbe) FileKey(_ context.Context, id int64) (storage.FileKe
 		return r.registered[id-1].Key, nil
 	}
 	return storage.FileKey{}, storage.ErrFileNotFound
-}
-
-func (*registrationProbe) Status(context.Context, int64) (storage.StatusRecord, error) {
-	return storage.StatusRecord{}, errors.New("unexpected status lookup during recording upload")
 }
 
 func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.RecordingService {
