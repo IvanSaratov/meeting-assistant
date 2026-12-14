@@ -1,0 +1,188 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
+)
+
+func TestEnqueueConcurrentRequests(t *testing.T) {
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	meetingID := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	var queue worker.TaskQueue = store
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type result struct {
+		id  int64
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			id, err := queue.Enqueue(ctx, meetingID, worker.OperationTranscribe)
+			results <- result{id, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.id <= 0 || first.id != second.id {
+		t.Fatalf("concurrent requests returned (%d, %v) and (%d, %v)", first.id, first.err, second.id, second.err)
+	}
+	var count, matching int
+	err := db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (
+		WHERE id = $1 AND meeting_id = $2 AND operation = 'transcribe' AND state = 'created'
+	) FROM processing_tasks`, first.id, meetingID).Scan(&count, &matching)
+	if err != nil || count != 1 || matching != 1 {
+		t.Fatalf("got %d tasks, %d matching task %d, error %v", count, matching, first.id, err)
+	}
+	task, ok, err := queue.Claim(ctx)
+	if err != nil || !ok || task.MeetingID != meetingID {
+		t.Fatalf("Claim after Enqueue returned %+v, %t, %v", task, ok, err)
+	}
+	if _, ok, err := queue.Claim(ctx); err != nil || ok {
+		t.Fatalf("second Claim: got %t, %v; want an empty queue", ok, err)
+	}
+}
+
+func TestEnqueueByMeetingAndOperation(t *testing.T) {
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	ctx := context.Background()
+	first := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	second := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{2}, Size: 1})
+	if id, err := store.Enqueue(ctx, second+1, worker.OperationTranscribe); id != 0 || !errors.Is(err, storage.ErrMeetingNotFound) {
+		t.Fatalf("unknown meeting: got %d, %v; want ErrMeetingNotFound", id, err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM processing_tasks").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("after unknown meeting: got %d tasks, %v; want none", count, err)
+	}
+
+	seen := make(map[int64]bool)
+	for _, tc := range []struct {
+		meetingID int64
+		operation worker.Operation
+	}{
+		{first, worker.OperationTranscribe},
+		{first, worker.OperationSummarize},
+		{second, worker.OperationTranscribe},
+	} {
+		id, err := store.Enqueue(ctx, tc.meetingID, tc.operation)
+		if err != nil || id <= 0 || seen[id] {
+			t.Fatalf("Enqueue(%d, %s) returned %d, %v; want a new task", tc.meetingID, tc.operation, id, err)
+		}
+		seen[id] = true
+		again, err := store.Enqueue(ctx, tc.meetingID, tc.operation)
+		if err != nil || again != id {
+			t.Fatalf("repeat Enqueue(%d, %s) returned %d, %v; want %d", tc.meetingID, tc.operation, again, err, id)
+		}
+	}
+}
+
+func TestEnqueuePreservesExistingTask(t *testing.T) {
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	ctx := context.Background()
+	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	taskID := insertCreatedTask(t, db, id, "transcribe")
+	for _, tc := range []struct {
+		state   string
+		reason  string
+		wantID  int64
+		wantErr error
+	}{
+		{"processing", "", taskID, nil},
+		{"failed", "timeout", 0, worker.ErrTaskFailed},
+		{"transcribed", "", 0, worker.ErrTaskCompleted},
+	} {
+		if _, err := db.Exec("UPDATE processing_tasks SET state = $1, error_message = $2 WHERE id = $3", tc.state, tc.reason, taskID); err != nil {
+			t.Fatal(err)
+		}
+		before, err := store.Status(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Enqueue(ctx, id, worker.OperationTranscribe)
+		if got != tc.wantID || !errors.Is(err, tc.wantErr) {
+			t.Errorf("enqueue during %s: got %d, %v; want %d, %v", tc.state, got, err, tc.wantID, tc.wantErr)
+		}
+		after, err := store.Status(ctx, id)
+		if err != nil || after != before {
+			t.Fatalf("enqueue changed task: before %+v, after %+v, error %v", before, after, err)
+		}
+	}
+}
+
+func TestEnqueueNewTask(t *testing.T) {
+	db, mock := mockDatabase(t)
+	mock.ExpectQuery(`INSERT INTO processing_tasks`).WithArgs(42, "summarize", "created").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(73))
+
+	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationSummarize)
+	if err != nil || id != 73 {
+		t.Fatalf("Enqueue returned %d, %v; want task 73", id, err)
+	}
+}
+
+func TestEnqueueWhenNothingInserted(t *testing.T) {
+	const taskID int64 = 73
+	columns := []string{"id", "state"}
+	readErr := errors.New("task lookup failed")
+	for _, tc := range []struct {
+		name    string
+		rows    *sqlmock.Rows
+		wantID  int64
+		wantErr error
+	}{
+		{"queued", sqlmock.NewRows(columns).AddRow(taskID, "created"), taskID, nil},
+		{"running", sqlmock.NewRows(columns).AddRow(taskID, "processing"), taskID, nil},
+		{"ready", sqlmock.NewRows(columns).AddRow(taskID, "summarized"), 0, worker.ErrTaskCompleted},
+		{"failed", sqlmock.NewRows(columns).AddRow(taskID, "failed"), 0, worker.ErrTaskFailed},
+		{"missing meeting", sqlmock.NewRows(columns), 0, storage.ErrMeetingNotFound},
+		{"read failed", nil, 0, readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := mockDatabase(t)
+			mock.ExpectQuery(`INSERT INTO processing_tasks`).WithArgs(42, "summarize", "created").
+				WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			find := mock.ExpectQuery(`SELECT id, state FROM processing_tasks`).WithArgs(42, "summarize")
+			if tc.rows != nil {
+				find.WillReturnRows(tc.rows)
+			} else {
+				find.WillReturnError(readErr)
+			}
+			id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationSummarize)
+			if id != tc.wantID || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Enqueue returned %d, %v; want %d, %v", id, err, tc.wantID, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestEnqueueDiscardsUnconfirmedTaskID(t *testing.T) {
+	db, mock := mockDatabase(t)
+	writeErr := errors.New("task insert not confirmed")
+	mock.ExpectQuery(`INSERT INTO processing_tasks`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(73).CloseError(writeErr))
+	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationTranscribe)
+	if id != 0 || !errors.Is(err, writeErr) {
+		t.Fatalf("Enqueue returned %d, %v; want 0, %v", id, err, writeErr)
+	}
+}
+
+func TestEnqueueRejectsInvalidOperation(t *testing.T) {
+	db, _ := mockDatabase(t)
+	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, "unknown")
+	if id != 0 || !errors.Is(err, worker.ErrInvalidOperation) {
+		t.Fatalf("Enqueue returned %d, %v; want ErrInvalidOperation", id, err)
+	}
+}

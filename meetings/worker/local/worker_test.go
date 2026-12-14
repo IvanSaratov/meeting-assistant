@@ -14,6 +14,10 @@ import (
 
 type queueFunc func(context.Context) (worker.Task, bool, error)
 
+func (queueFunc) Enqueue(context.Context, int64, worker.Operation) (int64, error) {
+	panic("unexpected Enqueue call from worker")
+}
+
 func (f queueFunc) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return f(ctx)
 }
