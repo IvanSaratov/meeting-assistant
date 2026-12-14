@@ -10,15 +10,19 @@ import (
 // ErrMeetingNotFound означает, что встреча отсутствует.
 var ErrMeetingNotFound = errors.New("meeting not found")
 
-// StatusRecord содержит сохранённое состояние обработки и даты встречи.
-type StatusRecord struct {
-	MeetingID int64
-	State     string
-	CreatedAt time.Time
-	// StateChangedAt может быть нулевым для задач, созданных до учёта времени переходов.
+// OperationRecord хранит состояние одной задачи. Пустое состояние означает, что задачи нет.
+type OperationRecord struct {
+	State          string
 	StateChangedAt time.Time
-	// ErrorMessage содержит причину сбоя только в состоянии failed.
-	ErrorMessage string
+	ErrorMessage   string
+}
+
+// StatusRecord содержит данные встречи и её задач на момент чтения.
+type StatusRecord struct {
+	MeetingID     int64
+	CreatedAt     time.Time
+	Transcription OperationRecord
+	Summary       OperationRecord
 }
 
 // RecordingRegistration связывает полностью сохранённую запись с ключом отправки.

@@ -33,6 +33,11 @@ CREATE TABLE processing_tasks (
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     state_changed_at timestamptz,
     error_message text,
+    CHECK (
+        state IN ('created', 'processing', 'failed')
+        OR (operation = 'transcribe' AND state = 'transcribed')
+        OR (operation = 'summarize' AND state = 'summarized')
+    ),
     UNIQUE (meeting_id, operation)
 );
 -- Воркер выбирает старейшую задачу в состоянии created.

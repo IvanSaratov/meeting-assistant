@@ -133,31 +133,44 @@ func TestClaimUpdatesByTaskID(t *testing.T) {
 	}
 }
 
-func TestStatusOfMeetingWithoutTask(t *testing.T) {
-	db, mock := mockDatabase(t)
+func TestStatusReadsBothOperations(t *testing.T) {
 	const meetingID int64 = 42
-	uploadedAt := time.Unix(1000, 0).UTC()
-	mock.ExpectQuery(`LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id WHERE m.id = \$1`).WithArgs(meetingID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "created_at", "state_changed_at", "error_message"}).
-			AddRow(meetingID, nil, uploadedAt, nil, nil))
-
-	got, err := NewMetadataStore(db).Status(context.Background(), meetingID)
-	want := storage.StatusRecord{MeetingID: meetingID, State: "uploaded", CreatedAt: uploadedAt, StateChangedAt: uploadedAt}
-	if err != nil || got != want {
-		t.Fatalf("Status returned %+v, %v; want %+v", got, err, want)
-	}
-}
-
-func TestStatusReadsFailureWithoutRecordedTransitionTime(t *testing.T) {
-	db, mock := mockDatabase(t)
-	const meetingID int64 = 42
-	want := storage.StatusRecord{MeetingID: meetingID, CreatedAt: time.Now().UTC(),
-		State: string(meetings.StateFailed), ErrorMessage: "timeout"}
-	mock.ExpectQuery(`WHERE m.id = \$1`).WithArgs(meetingID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "created_at", "state_changed_at", "error_message"}).
-			AddRow(meetingID, want.State, want.CreatedAt, nil, want.ErrorMessage))
-	got, err := NewMetadataStore(db).Status(context.Background(), meetingID)
-	if err != nil || got != want {
-		t.Fatalf("Status returned %+v, %v; want %+v", got, err, want)
+	created := time.Unix(1000, 0).UTC()
+	first, second := created.Add(time.Minute), created.Add(2*time.Minute)
+	columns := []string{"id", "created_at", "state", "state_changed_at", "error_message", "state", "state_changed_at", "error_message"}
+	for _, tc := range []struct {
+		name    string
+		rows    *sqlmock.Rows
+		want    storage.StatusRecord
+		wantErr error
+	}{
+		{
+			name: "without tasks",
+			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, "", nil, "", "", nil, ""),
+			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created},
+		},
+		{
+			name: "unknown transition time",
+			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, "failed", nil, "timeout", "", nil, ""),
+			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created,
+				Transcription: storage.OperationRecord{State: "failed", ErrorMessage: "timeout"}},
+		},
+		{
+			name: "summary failed",
+			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, "transcribed", first, "", "failed", second, "timeout"),
+			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created,
+				Transcription: storage.OperationRecord{State: "transcribed", StateChangedAt: first},
+				Summary:       storage.OperationRecord{State: "failed", StateChangedAt: second, ErrorMessage: "timeout"}},
+		},
+		{name: "missing meeting", rows: sqlmock.NewRows(columns), wantErr: storage.ErrMeetingNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := mockDatabase(t)
+			mock.ExpectQuery(`WHERE m.id = \$1`).WithArgs(meetingID).WillReturnRows(tc.rows)
+			got, err := NewMetadataStore(db).Status(context.Background(), meetingID)
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Status returned %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }

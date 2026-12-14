@@ -41,6 +41,17 @@ func insertCreatedTask(t *testing.T, db *sql.DB, meetingID int64, operation stri
 	return id
 }
 
+func recordingService(t *testing.T, db *sql.DB) *meetings.RecordingService {
+	t.Helper()
+	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Files: NewFileStore(db), Metadata: NewMetadataStore(db), TempDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
 func TestRecordingRegistration(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
@@ -64,12 +75,13 @@ func TestRecordingRegistration(t *testing.T) {
 	if _, err := store.Status(ctx, missingID); !errors.Is(err, storage.ErrMeetingNotFound) {
 		t.Fatalf("status lookup for missing meeting: got %v, want ErrMeetingNotFound", err)
 	}
-	status, err := store.Status(ctx, id)
+	service := recordingService(t, db)
+	status, err := service.Status(ctx, id)
 	if err != nil || status.MeetingID != id || status.State != "uploaded" || status.CreatedAt.IsZero() || !status.StateChangedAt.Equal(status.CreatedAt) {
 		t.Fatalf("new meeting status: %+v, %v", status, err)
 	}
 	taskID := insertCreatedTask(t, db, id, "transcribe")
-	if status, err := store.Status(ctx, id); err != nil || status.State != "created" || status.StateChangedAt.IsZero() {
+	if status, err := service.Status(ctx, id); err != nil || status.State != "created" || status.StateChangedAt.IsZero() {
 		t.Fatalf("new task status: %+v, %v", status, err)
 	}
 	if _, err := db.Exec("UPDATE processing_tasks SET state = 'failed', error_message = 'timeout' WHERE id = $1", taskID); err != nil {
@@ -78,26 +90,51 @@ func TestRecordingRegistration(t *testing.T) {
 	if again := register(t, store, r); again != id {
 		t.Fatalf("repeat registration returned meeting %d, want %d", again, id)
 	}
-	status, err = store.Status(ctx, id)
+	status, err = service.Status(ctx, id)
 	if err != nil || status.State != "failed" || status.ErrorMessage != "timeout" || status.StateChangedAt.Before(status.CreatedAt) {
 		t.Fatalf("status after failure and repeat registration: %+v, %v", status, err)
 	}
 	if _, err := db.Exec("UPDATE processing_tasks SET error_message = NULL WHERE id = $1", taskID); err != nil {
 		t.Fatal(err)
 	}
-	if status, err := store.Status(ctx, id); err != nil || status.ErrorMessage != "no failure reason was recorded" {
+	if status, err := service.Status(ctx, id); err != nil || status.ErrorMessage != "no failure reason was recorded" {
 		t.Fatalf("status with no stored failure reason: %+v, %v", status, err)
+	}
+}
+
+func TestMeetingStatusWithBothOperations(t *testing.T) {
+	db := testDB(t)
+	service := recordingService(t, db)
+	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	_, err := db.Exec(`INSERT INTO processing_tasks (meeting_id, operation, state, error_message)
+		VALUES ($1, 'transcribe', 'transcribed', NULL), ($1, 'summarize', 'failed', 'timeout')`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	status, err := service.Status(ctx, id)
+	if err != nil || status.State != meetings.StateFailed || status.ErrorMessage != "timeout" ||
+		status.Transcription.State != meetings.StateTranscribed || status.Transcription.ErrorMessage != "" ||
+		status.Summary.State != meetings.StateFailed || status.Summary.ErrorMessage != "timeout" {
+		t.Fatalf("status after summary failure: %+v, %v", status, err)
+	}
+	transcription := status.Transcription
+	_, err = db.Exec(`UPDATE processing_tasks SET state = 'summarized', error_message = NULL
+		WHERE meeting_id = $1 AND operation = 'summarize'`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err = service.Status(ctx, id)
+	if err != nil || status.State != meetings.StateCompleted || status.ErrorMessage != "" ||
+		status.Transcription != transcription || status.Summary.State != meetings.StateSummarized ||
+		status.Summary.ErrorMessage != "" || !status.StateChangedAt.Equal(status.Summary.StateChangedAt) {
+		t.Fatalf("status after summary success: %+v, %v", status, err)
 	}
 }
 
 func TestConcurrentRecordingUploads(t *testing.T) {
 	db := testDB(t)
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Files: NewFileStore(db), Metadata: NewMetadataStore(db), TempDir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := recordingService(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const key, original = "delivery-1", "recording A\x00\xff"
@@ -164,6 +201,26 @@ func TestOneTaskPerMeetingOperation(t *testing.T) {
 	}
 }
 
+func TestTaskRejectsStatesOfMeetingOrOtherOperation(t *testing.T) {
+	db := testDB(t)
+	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	insertCreatedTask(t, db, id, "transcribe")
+	insertCreatedTask(t, db, id, "summarize")
+	for _, tc := range []struct{ operation, state string }{
+		{"transcribe", ""},
+		{"transcribe", "completed"},
+		{"transcribe", "summarized"},
+		{"summarize", "transcribed"},
+	} {
+		_, err := db.Exec(`UPDATE processing_tasks SET state = $3
+			WHERE meeting_id = $1 AND operation = $2`, id, tc.operation, tc.state)
+		var pgErr *pq.Error
+		if !errors.As(err, &pgErr) || pgErr.Code != pqerror.CheckViolation {
+			t.Errorf("%s task with state %q: got %v, want check violation", tc.operation, tc.state, err)
+		}
+	}
+}
+
 func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
@@ -184,7 +241,7 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 		}
 	}
 	status, err := store.Status(ctx, id)
-	if err != nil || status.State != "processing" {
+	if err != nil || status.Transcription.State != "processing" || status.Summary.State != "created" {
 		t.Fatalf("status after first claim: %+v, %v", status, err)
 	}
 	task, ok, err = store.Claim(ctx)
@@ -239,7 +296,7 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	if task, ok, err := store.Claim(ctx); err != nil || ok {
 		t.Fatalf("claim from empty queue: task=%+v, ok=%t, err=%v", task, ok, err)
 	}
-	if status, err := store.Status(ctx, second); err != nil || status.State != "processing" {
+	if status, err := store.Status(ctx, second); err != nil || status.Transcription.State != "processing" {
 		t.Fatalf("claimed task status: %+v, %v", status, err)
 	}
 }
