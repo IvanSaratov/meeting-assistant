@@ -16,40 +16,33 @@ var _ storage.MetadataStore = (*MetadataStore)(nil)
 
 func NewMetadataStore(db *sql.DB) *MetadataStore { return &MetadataStore{db: db} }
 
-// Register создаёт встречу и задачу в одной транзакции.
+// Register создаёт встречу или возвращает её ID при повторной доставке.
 func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistration) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("PostgreSQL connection pool is not configured")
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	const insert = `INSERT INTO meetings (original_key, sha256, size_bytes)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (original_key) DO NOTHING RETURNING id`
 	var id int64
-	err = tx.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		// Отдельный запрос видит встречу, которую успела создать другая транзакция.
-		var matches bool
-		const find = `SELECT id, sha256 = $2 AND size_bytes = $3
-			FROM meetings WHERE original_key = $1`
-		err = tx.QueryRowContext(ctx, find, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
-		if err == nil && !matches {
-			return 0, storage.ErrFileConflict
-		}
-	case err == nil:
-		_, err = tx.ExecContext(ctx, "INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, $2)", id, meetings.StateCreated)
+	err := s.db.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
+	if err == nil {
+		return id, nil
 	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	// После конфликта отдельный запрос видит встречу, созданную параллельной доставкой.
+	const find = `SELECT id, sha256 = $2 AND size_bytes = $3 FROM meetings WHERE original_key = $1`
+	var matches bool
+	err = s.db.QueryRowContext(ctx, find, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
 	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
+	if !matches {
+		return 0, storage.ErrFileConflict
 	}
 	return id, nil
 }

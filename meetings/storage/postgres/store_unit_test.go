@@ -31,7 +31,7 @@ func mockDatabase(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	return db, mock
 }
 
-func TestRegisterReturnsIDOnlyAfterCommit(t *testing.T) {
+func TestRegisterNewMeeting(t *testing.T) {
 	const id int64 = 42
 	r := storage.RecordingRegistration{Key: storage.FileKey{1}, SHA256: sha256.Sum256([]byte("a")), Size: 1}
 	for _, tc := range []struct {
@@ -39,18 +39,17 @@ func TestRegisterReturnsIDOnlyAfterCommit(t *testing.T) {
 		err    error
 		wantID int64
 	}{
-		{"committed", nil, id},
-		{"commit failed", errors.New("commit failed"), 0},
+		{"inserted", nil, id},
+		{"insert failed", errors.New("insert failed"), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := mockDatabase(t)
-			mock.ExpectBegin()
-			mock.ExpectQuery(`^INSERT INTO meetings \(original_key, sha256, size_bytes\) VALUES \(\$1, \$2, \$3\)`).
-				WithArgs(r.Key[:], r.SHA256[:], r.Size).
-				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
-			mock.ExpectExec("INSERT INTO processing_tasks").WithArgs(id, meetings.StateCreated).
-				WillReturnResult(sqlmock.NewResult(0, 1))
-			mock.ExpectCommit().WillReturnError(tc.err)
+			insert := mock.ExpectQuery(`^INSERT INTO meetings`).WithArgs(r.Key[:], r.SHA256[:], r.Size)
+			if tc.err != nil {
+				insert.WillReturnError(tc.err)
+			} else {
+				insert.WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+			}
 
 			got, err := NewMetadataStore(db).Register(context.Background(), r)
 			if got != tc.wantID || !errors.Is(err, tc.err) {
@@ -74,17 +73,11 @@ func TestRegisterRepeatedDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := mockDatabase(t)
-			mock.ExpectBegin()
 			mock.ExpectQuery(`ON CONFLICT \(original_key\) DO NOTHING RETURNING id$`).WithArgs(r.Key[:], r.SHA256[:], r.Size).
 				WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			mock.ExpectQuery(`^SELECT id, sha256 = \$2 AND size_bytes = \$3 FROM meetings WHERE original_key = \$1$`).
 				WithArgs(r.Key[:], r.SHA256[:], r.Size).
 				WillReturnRows(sqlmock.NewRows([]string{"id", "matches"}).AddRow(existingID, tc.matches))
-			if tc.matches {
-				mock.ExpectCommit()
-			} else {
-				mock.ExpectRollback()
-			}
 			got, err := NewMetadataStore(db).Register(context.Background(), r)
 			if got != tc.wantID || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Register returned %d, %v; want %d, %v", got, err, tc.wantID, tc.wantErr)

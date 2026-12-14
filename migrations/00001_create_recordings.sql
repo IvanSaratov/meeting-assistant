@@ -24,7 +24,7 @@ CREATE TABLE meetings (
 );
 CREATE INDEX meetings_created_idx ON meetings (created_at DESC, id DESC);
 
--- У каждой встречи своя задача обработки.
+-- У встречи может быть одна задача обработки.
 CREATE TABLE processing_tasks (
     meeting_id bigint PRIMARY KEY REFERENCES meetings,
     state text NOT NULL,

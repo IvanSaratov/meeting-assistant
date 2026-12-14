@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
@@ -25,6 +26,13 @@ func register(t *testing.T, store *MetadataStore, recording storage.RecordingReg
 		t.Fatalf("Register(%q) = %d, %v", recording.Key, id, err)
 	}
 	return id
+}
+
+func insertCreatedTask(t *testing.T, db *sql.DB, id int64) {
+	t.Helper()
+	if _, err := db.Exec("INSERT INTO processing_tasks (meeting_id, state) VALUES ($1, 'created')", id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRecordingRegistration(t *testing.T) {
@@ -51,8 +59,12 @@ func TestRecordingRegistration(t *testing.T) {
 		t.Fatalf("status lookup for missing meeting: got %v, want ErrMeetingNotFound", err)
 	}
 	status, err := store.Status(ctx, id)
-	if err != nil || status.MeetingID != id || status.State != "created" || status.StateChangedAt.IsZero() {
+	if err != nil || status.MeetingID != id || status.State != "uploaded" || status.CreatedAt.IsZero() || !status.StateChangedAt.Equal(status.CreatedAt) {
 		t.Fatalf("new meeting status: %+v, %v", status, err)
+	}
+	insertCreatedTask(t, db, id)
+	if status, err := store.Status(ctx, id); err != nil || status.State != "created" || status.StateChangedAt.IsZero() {
+		t.Fatalf("new task status: %+v, %v", status, err)
 	}
 	if _, err := db.Exec("UPDATE processing_tasks SET state = 'failed', error_message = 'timeout' WHERE meeting_id = $1", id); err != nil {
 		t.Fatal(err)
@@ -72,21 +84,52 @@ func TestRecordingRegistration(t *testing.T) {
 	}
 }
 
-func TestRegistrationRollsBackWithTask(t *testing.T) {
+func TestConcurrentRecordingUploads(t *testing.T) {
 	db := testDB(t)
-	r := storage.RecordingRegistration{
-		Key: storage.FileKey{1}, Size: 1,
-	}
-	// Ошибка при создании задачи должна откатить и создание встречи.
-	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CHECK (state <> 'created')"); err != nil {
+	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Files: NewFileStore(db), Metadata: NewMetadataStore(db), TempDir: t.TempDir(),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewMetadataStore(db).Register(context.Background(), r); err == nil {
-		t.Fatal("expected task creation to fail")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const key, original = "delivery-1", "recording A\x00\xff"
+	type result struct {
+		id  int64
+		err error
 	}
-	var count int
-	if err := db.QueryRow("SELECT count(*) FROM meetings").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("got %d meetings after rollback, want 0; error: %v", count, err)
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			id, err := service.AcceptRecording(ctx, key, strings.NewReader(original))
+			results <- result{id, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.id <= 0 || first.id != second.id {
+		t.Fatalf("concurrent uploads returned (%d, %v) and (%d, %v)", first.id, first.err, second.id, second.err)
+	}
+	if _, err := service.AcceptRecording(ctx, key, strings.NewReader("recording B\x00\xff")); !errors.Is(err, storage.ErrFileConflict) {
+		t.Fatalf("changed bytes with the same key: got %v, want ErrFileConflict", err)
+	}
+	file, err := service.OpenRecording(ctx, first.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, err := io.ReadAll(file)
+	if err != nil || string(got) != original {
+		t.Fatalf("opened recording = %q, %v; want %q", got, err, original)
+	}
+	var originals, meetingsCount, tasks int
+	err = db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM recording_originals),
+		(SELECT count(*) FROM meetings), (SELECT count(*) FROM processing_tasks)`).Scan(&originals, &meetingsCount, &tasks)
+	if err != nil || originals != 1 || meetingsCount != 1 || tasks != 0 {
+		t.Fatalf("after uploads: %d originals, %d meetings, %d tasks; want 1, 1, 0; error: %v", originals, meetingsCount, tasks, err)
 	}
 }
 
@@ -99,6 +142,8 @@ func TestClaimSkipsLockedTask(t *testing.T) {
 	first := register(t, store, r)
 	r.Key = storage.FileKey{2}
 	second := register(t, store, r)
+	insertCreatedTask(t, db, first)
+	insertCreatedTask(t, db, second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

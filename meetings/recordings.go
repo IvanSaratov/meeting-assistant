@@ -46,7 +46,7 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	return &RecordingService{config: config}, nil
 }
 
-// AcceptRecording сохраняет оригинал и регистрирует встречу с задачей обработки.
+// AcceptRecording сохраняет оригинал и возвращает ID встречи.
 func (s *RecordingService) AcceptRecording(ctx context.Context, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("delivery key and recording stream are required")
