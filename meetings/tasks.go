@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
@@ -28,9 +29,19 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
 		return nil
 	}
-	text, processErr := s.processInput(ctx, record, task.Operation)
+	// Для сохранения ошибки после таймаута нужен исходный контекст воркера.
+	processCtx := ctx
+	if task.Operation == worker.OperationTranscribe && s.config.SpeechTimeout > 0 {
+		var cancel context.CancelFunc
+		processCtx, cancel = context.WithTimeout(ctx, s.config.SpeechTimeout)
+		defer cancel()
+	}
+	text, processErr := s.processInput(processCtx, record, task.Operation)
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if err := processCtx.Err(); err != nil {
+		processErr = err
 	}
 	if processErr != nil {
 		reason := failureReason(task.Operation, processErr)
@@ -95,6 +106,15 @@ func failureReason(operation worker.Operation, err error) string {
 	}
 	if errors.Is(err, ErrProviderDisabled) {
 		return "Провайдер обработки отключён"
+	}
+	if errors.Is(err, speech.ErrInvalidAudio) {
+		return "Формат аудио не поддерживается или файл повреждён"
+	}
+	if errors.Is(err, speech.ErrUnavailable) {
+		return "Распознавание речи недоступно"
+	}
+	if errors.Is(err, speech.ErrNoSpeech) {
+		return "В записи не удалось распознать речь"
 	}
 	if operation == worker.OperationSummarize {
 		return "Не удалось составить выжимку"

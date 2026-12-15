@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
@@ -146,6 +147,9 @@ func TestTaskHandlerRecordsFailure(t *testing.T) {
 	}{
 		{"provider", fmt.Errorf("request token=secret: %w", meetings.TaskError(reason)), reason},
 		{"timeout", fmt.Errorf("request: %w", context.DeadlineExceeded), "Истекло время ожидания ответа"},
+		{"invalid audio", speech.ErrInvalidAudio, "Формат аудио не поддерживается или файл повреждён"},
+		{"unavailable", fmt.Errorf("model path: %w", speech.ErrUnavailable), "Распознавание речи недоступно"},
+		{"no speech", speech.ErrNoSpeech, "В записи не удалось распознать речь"},
 		{"internal", errors.New("request token=secret"), "Не удалось выполнить расшифровку"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,6 +207,49 @@ func TestTaskHandlerPersistenceErrors(t *testing.T) {
 				}
 			} else if metadata.failed != task || metadata.reason != "Не удалось составить выжимку" || metadata.completed.ID != 0 {
 				t.Fatalf("unexpected failure: %+v", metadata)
+			}
+		})
+	}
+}
+
+type slowFiles struct{ memoryFiles }
+
+func (slowFiles) Open(ctx context.Context, _ storage.FileKey) (io.ReadCloser, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestSpeechTimeout(t *testing.T) {
+	if _, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Files: memoryFiles{}, Metadata: &taskMetadata{}, SpeechTimeout: -time.Second,
+	}); err == nil {
+		t.Fatal("negative speech timeout accepted")
+	}
+	for _, tc := range []struct {
+		name  string
+		files storage.FileStore
+	}{
+		{"opening recording", slowFiles{}},
+		{"running recognition", memoryFiles{{1}: []byte("audio")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
+			metadata := &taskMetadata{current: task}
+			client := speechFunc(func(ctx context.Context, _ io.Reader) (string, error) {
+				<-ctx.Done()
+				return "поздний ответ", nil
+			})
+			service := recordingService(t, meetings.RecordingConfig{
+				Files: tc.files, Metadata: metadata, Queue: startQueue{}, Speech: client,
+				SpeechTimeout: 20 * time.Millisecond,
+			})
+			if err := service.HandleTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.failed != task || metadata.reason != "Истекло время ожидания ответа" || metadata.completed.ID != 0 {
+				t.Fatalf("want timeout without result, got %+v", metadata)
 			}
 		})
 	}

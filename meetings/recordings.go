@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -26,6 +27,8 @@ type RecordingConfig struct {
 	Queue     worker.TaskQueue
 	Speech    speech.Client
 	Summarize TaskProcessor
+	// SpeechTimeout ограничивает чтение записи и распознавание. Ноль оставляет срок контекста.
+	SpeechTimeout time.Duration
 	// MaxBytes ограничивает размер одного оригинала.
 	MaxBytes int64
 	// TempDir задаёт каталог для подготовки входного потока.
@@ -47,6 +50,9 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	}
 	if config.MaxBytes < 0 {
 		return nil, errors.New("recording size limit must be non-negative")
+	}
+	if config.SpeechTimeout < 0 {
+		return nil, errors.New("speech timeout must be non-negative")
 	}
 	if config.MaxBytes == 0 {
 		config.MaxBytes = 5 << 20
