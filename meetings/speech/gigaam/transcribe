@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "Использование: $0 <запись|-> [mps|cpu]" >&2
+    exit 2
+fi
+root=$(CDPATH= cd "$(dirname "$0")" && pwd)
+export HOME="$root" XDG_CACHE_HOME="$root/.cache" TORCH_HOME="$root/.cache/torch"
+test -x "$root/env/bin/python" || exit 3
+
+# Код передаём через -c, чтобы stdin остался доступен FFmpeg.
+exec "$root/env/bin/python" -IB -c '
+from pathlib import Path
+from subprocess import CalledProcessError
+import sys
+
+try:
+    import gigaam
+    import torch
+    from gigaam.vad_utils import get_vad_model
+
+    device = sys.argv[2] if len(sys.argv) == 3 else ("mps" if torch.backends.mps.is_available() else "cpu")
+    if device not in ("cpu", "mps"):
+        raise SystemExit("Выбери cpu или mps")
+    model = gigaam.load_model("v4_rnnt", device=device)
+    # Загружаем детектор вместе с основной моделью до чтения аудио.
+    get_vad_model(next(model.parameters()).device, model_path=None)
+except Exception as error:
+    print(error, file=sys.stderr)
+    sys.exit(3)
+
+recording = "pipe:0" if sys.argv[1] == "-" else str(Path(sys.argv[1]).resolve(strict=True))
+try:
+    result = model.transcribe_longform(recording)
+except FileNotFoundError:
+    sys.exit(3)
+except RuntimeError as error:
+    if isinstance(error.__cause__, CalledProcessError):
+        sys.exit(11)
+    raise
+
+print(result["e2e"].text)
+' "$@"
