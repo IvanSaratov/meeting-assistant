@@ -10,6 +10,7 @@ import (
 	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
@@ -21,6 +22,10 @@ type startQueue struct {
 
 func (q startQueue) Enqueue(_ context.Context, id int64, op worker.Operation) (int64, error) {
 	return q.enqueue(id, op)
+}
+
+func testSummary(context.Context, io.Reader) (string, error) {
+	return "Выжимка", nil
 }
 
 func TestStart(t *testing.T) {
@@ -40,8 +45,8 @@ func TestStart(t *testing.T) {
 	const brief = "Выжимка."
 	files := memoryFiles{original: []byte("audio"), transcript: []byte(text), summary: []byte(brief)}
 	disabled := meetings.RecordingConfig{}
-	speech := meetings.RecordingConfig{SpeechEnabled: true}
-	llm := meetings.RecordingConfig{LLMEnabled: true}
+	withSpeech := meetings.RecordingConfig{Speech: speech.TestClient{}}
+	withSummary := meetings.RecordingConfig{Summarize: testSummary}
 	for _, tc := range []struct {
 		name      string
 		op        worker.Operation
@@ -52,20 +57,20 @@ func TestStart(t *testing.T) {
 		want      meetings.StartResult
 		wantErr   error
 	}{
-		{"new transcription", "transcribe", uploaded, files, speech, 1, meetings.StartResult{TaskID: 75}, nil},
-		{"new summary", "summarize", transcribed, files, llm, 1, meetings.StartResult{TaskID: 75}, nil},
+		{"new transcription", "transcribe", uploaded, files, withSpeech, 1, meetings.StartResult{TaskID: 75}, nil},
+		{"new summary", "summarize", transcribed, files, withSummary, 1, meetings.StartResult{TaskID: 75}, nil},
 		{"transcribing", "transcribe", active, nil, disabled, 0, meetings.StartResult{TaskID: 73}, nil},
 		{"summary queued", "summarize", queued, nil, disabled, 0, meetings.StartResult{TaskID: 74}, nil},
 		{"saved transcript", "transcribe", completed, files, disabled, 0, meetings.StartResult{Text: text}, nil},
 		{"saved summary", "summarize", completed, files, disabled, 0, meetings.StartResult{Text: brief}, nil},
-		{"missing transcript", "summarize", uploaded, files, llm, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
-		{"unfinished transcript", "summarize", active, files, llm, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
-		{"failed summary", "summarize", failed, files, llm, 0, meetings.StartResult{}, worker.ErrTaskFailed},
-		{"speech disabled", "transcribe", uploaded, nil, llm, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
-		{"LLM disabled", "summarize", transcribed, nil, speech, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
-		{"missing audio", "transcribe", uploaded, nil, speech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
-		{"missing input text", "summarize", transcribed, memoryFiles{original: {}}, llm, 0, meetings.StartResult{}, storage.ErrFileNotFound},
-		{"missing saved result", "transcribe", transcribed, nil, speech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
+		{"missing transcript", "summarize", uploaded, files, withSummary, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
+		{"unfinished transcript", "summarize", active, files, withSummary, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
+		{"failed summary", "summarize", failed, files, withSummary, 0, meetings.StartResult{}, worker.ErrTaskFailed},
+		{"speech disabled", "transcribe", uploaded, nil, withSummary, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
+		{"LLM disabled", "summarize", transcribed, nil, withSpeech, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
+		{"missing audio", "transcribe", uploaded, nil, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
+		{"missing input text", "summarize", transcribed, memoryFiles{original: {}}, withSummary, 0, meetings.StartResult{}, storage.ErrFileNotFound},
+		{"missing saved result", "transcribe", transcribed, nil, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := statusMetadata{read: func(_ context.Context, meetingID int64) (storage.StatusRecord, error) {
@@ -107,7 +112,7 @@ func TestStartWhenAnotherRequestFinishesBeforeEnqueue(t *testing.T) {
 	}}
 	service := recordingService(t, meetings.RecordingConfig{
 		Files:    memoryFiles{original: []byte("audio"), transcript: []byte("готово")},
-		Metadata: metadata, Queue: queue, SpeechEnabled: true,
+		Metadata: metadata, Queue: queue, Speech: speech.TestClient{},
 	})
 	got, err := service.Start(context.Background(), 42, worker.OperationTranscribe)
 	if err != nil || got != (meetings.StartResult{Text: "готово"}) || calls != 1 {
@@ -122,7 +127,7 @@ func TestStartErrors(t *testing.T) {
 	queueErr := errors.New("queue unavailable")
 	key := storage.FileKey{1}
 	cfg := meetings.RecordingConfig{
-		Files: memoryFiles{key: []byte("audio")}, SpeechEnabled: true,
+		Files: memoryFiles{key: []byte("audio")}, Speech: speech.TestClient{},
 		Metadata: statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
 			if id != 42 {
 				return storage.StatusRecord{}, storage.ErrMeetingNotFound

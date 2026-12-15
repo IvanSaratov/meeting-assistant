@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
@@ -20,11 +21,11 @@ var (
 
 // RecordingConfig задаёт хранилища и доступные операции сервиса встреч.
 type RecordingConfig struct {
-	Files         storage.FileStore
-	Metadata      storage.MetadataStore
-	Queue         worker.TaskQueue
-	SpeechEnabled bool
-	LLMEnabled    bool
+	Files     storage.FileStore
+	Metadata  storage.MetadataStore
+	Queue     worker.TaskQueue
+	Speech    speech.Client
+	Summarize TaskProcessor
 	// MaxBytes ограничивает размер одного оригинала.
 	MaxBytes int64
 	// TempDir задаёт каталог для подготовки входного потока.
@@ -41,7 +42,7 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	if config.Files == nil || config.Metadata == nil {
 		return nil, errors.New("file and metadata stores are required")
 	}
-	if (config.SpeechEnabled || config.LLMEnabled) && config.Queue == nil {
+	if (config.Speech != nil || config.Summarize != nil) && config.Queue == nil {
 		return nil, errors.New("task queue is required when processing is enabled")
 	}
 	if config.MaxBytes < 0 {

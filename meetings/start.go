@@ -77,13 +77,9 @@ func (s *RecordingService) lookupOperation(
 }
 
 func (s *RecordingService) checkInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) error {
-	input, err := inputKey(record, op)
+	input, _, err := s.taskInput(record, op)
 	if err != nil {
 		return err
-	}
-	if op == worker.OperationTranscribe && !s.config.SpeechEnabled ||
-		op == worker.OperationSummarize && !s.config.LLMEnabled {
-		return ErrProviderDisabled
 	}
 	return s.config.Files.Check(ctx, input)
 }
@@ -109,18 +105,4 @@ func (s *RecordingService) taskResult(ctx context.Context, task storage.Operatio
 	}
 	text, err := s.readText(ctx, task)
 	return StartResult{Text: text}, err
-}
-
-func inputKey(record storage.StatusRecord, op worker.Operation) (storage.FileKey, error) {
-	switch op {
-	case worker.OperationTranscribe:
-		return record.OriginalKey, nil
-	case worker.OperationSummarize:
-		if MeetingState(record.Transcription.State) != StateTranscribed {
-			return storage.FileKey{}, ErrTranscriptionNotReady
-		}
-		return record.Transcription.ResultKey, nil
-	default:
-		return storage.FileKey{}, worker.ErrInvalidOperation
-	}
 }

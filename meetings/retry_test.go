@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
@@ -47,8 +48,8 @@ func TestRetry(t *testing.T) {
 	failed := storage.OperationRecord{TaskID: 73, Attempt: 2, State: "failed"}
 	ready := storage.OperationRecord{TaskID: 72, Attempt: 3, State: "transcribed", ResultKey: transcript}
 	files := memoryFiles{original: []byte("audio"), transcript: []byte("текст")}
-	speech := meetings.RecordingConfig{SpeechEnabled: true}
-	llm := meetings.RecordingConfig{LLMEnabled: true}
+	withSpeech := meetings.RecordingConfig{Speech: speech.TestClient{}}
+	withSummary := meetings.RecordingConfig{Summarize: testSummary}
 	for _, tc := range []struct {
 		name       string
 		op         worker.Operation
@@ -58,13 +59,13 @@ func TestRetry(t *testing.T) {
 		config     meetings.RecordingConfig
 		wantErr    error
 	}{
-		{"speech", "transcribe", failed, storage.OperationRecord{}, files, speech, nil},
-		{"LLM", "summarize", ready, failed, memoryFiles{transcript: []byte("текст")}, llm, nil},
-		{"never started", "transcribe", storage.OperationRecord{}, storage.OperationRecord{}, files, speech, meetings.ErrTaskNotStarted},
-		{"speech disabled", "transcribe", failed, storage.OperationRecord{}, files, llm, meetings.ErrProviderDisabled},
-		{"LLM disabled", "summarize", ready, failed, files, speech, meetings.ErrProviderDisabled},
-		{"original missing", "transcribe", failed, storage.OperationRecord{}, nil, speech, storage.ErrFileNotFound},
-		{"text missing", "summarize", ready, failed, memoryFiles{original: {}}, llm, storage.ErrFileNotFound},
+		{"speech", "transcribe", failed, storage.OperationRecord{}, files, withSpeech, nil},
+		{"LLM", "summarize", ready, failed, memoryFiles{transcript: []byte("текст")}, withSummary, nil},
+		{"never started", "transcribe", storage.OperationRecord{}, storage.OperationRecord{}, files, withSpeech, meetings.ErrTaskNotStarted},
+		{"speech disabled", "transcribe", failed, storage.OperationRecord{}, files, withSummary, meetings.ErrProviderDisabled},
+		{"LLM disabled", "summarize", ready, failed, files, withSpeech, meetings.ErrProviderDisabled},
+		{"original missing", "transcribe", failed, storage.OperationRecord{}, nil, withSpeech, storage.ErrFileNotFound},
+		{"text missing", "summarize", ready, failed, memoryFiles{original: {}}, withSummary, storage.ErrFileNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.config
@@ -125,7 +126,7 @@ func TestRetryRechecksChangedAttemptOnce(t *testing.T) {
 			}}
 			service := recordingService(t, meetings.RecordingConfig{
 				Files:    memoryFiles{original: []byte("audio"), transcript: []byte("готово")},
-				Metadata: metadata, Queue: queue, SpeechEnabled: true,
+				Metadata: metadata, Queue: queue, Speech: speech.TestClient{},
 			})
 			got, err := service.Retry(context.Background(), 42, worker.OperationTranscribe)
 			if got != tc.want || !errors.Is(err, tc.wantErr) || calls != 1 || reads != 2 {

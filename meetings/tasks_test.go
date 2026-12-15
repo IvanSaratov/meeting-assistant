@@ -5,17 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
+
+type speechFunc func(context.Context, io.Reader) (string, error)
+
+func (f speechFunc) Transcribe(ctx context.Context, input io.Reader) (string, error) {
+	return f(ctx, input)
+}
 
 type taskMetadata struct {
 	storage.MetadataStore
 	current           worker.Task
 	failed, completed worker.Task
+	result            storage.FileKey
 	reason            string
 	err               error
 }
@@ -43,9 +52,8 @@ func TestTaskHandlerReopensInput(t *testing.T) {
 		t.Run(string(tc.op), func(t *testing.T) {
 			metadata := &taskMetadata{}
 			files := memoryFiles{{1}: []byte(audio), {2}: []byte(transcript)}
-			service := recordingService(t, meetings.RecordingConfig{Files: files, Metadata: metadata})
 			calls := 0
-			handle := service.TaskHandler(func(_ context.Context, task worker.Task, input io.Reader) (string, error) {
+			process := func(_ context.Context, input io.Reader) (string, error) {
 				calls++
 				if calls == 1 {
 					_, _ = io.CopyN(io.Discard, input, 2)
@@ -56,7 +64,14 @@ func TestTaskHandlerReopensInput(t *testing.T) {
 					t.Fatalf("got %q, %v; want %q", got, err, tc.want)
 				}
 				return "результат", nil
-			})
+			}
+			cfg := meetings.RecordingConfig{Files: files, Metadata: metadata, Queue: startQueue{}}
+			if tc.op == worker.OperationTranscribe {
+				cfg.Speech = speechFunc(process)
+			} else {
+				cfg.Summarize = process
+			}
+			handle := recordingService(t, cfg).HandleTask
 			task := worker.Task{ID: 73, MeetingID: 42, Operation: tc.op, Attempt: 1}
 			metadata.current = task
 			if err := handle(ctx, task); err != nil || metadata.failed != task {
@@ -79,9 +94,47 @@ func (m *taskMetadata) FailTask(_ context.Context, task worker.Task, reason stri
 	return m.err
 }
 
-func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, _ storage.FileKey) error {
-	m.completed = task
+func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, key storage.FileKey) error {
+	m.completed, m.result = task, key
 	return m.err
+}
+
+func TestHandleTranscription(t *testing.T) {
+	recording, err := os.ReadFile("speech/testdata/meeting.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
+	for _, tc := range []struct {
+		name       string
+		client     speech.Client
+		input      []byte
+		wantReason string
+	}{
+		{"control file", speech.TestClient{}, recording, ""},
+		{"unknown recording", speech.TestClient{}, []byte("unknown"), "Не удалось выполнить расшифровку"},
+		{"disabled after enqueue", nil, recording, "Провайдер обработки отключён"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata := &taskMetadata{current: task}
+			files := memoryFiles{{1}: tc.input}
+			service := recordingService(t, meetings.RecordingConfig{
+				Metadata: metadata, Files: files, Queue: startQueue{}, Speech: tc.client,
+			})
+			if err := service.HandleTask(context.Background(), task); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantReason != "" {
+				if metadata.failed != task || metadata.reason != tc.wantReason || metadata.completed.ID != 0 || len(files) != 1 {
+					t.Fatalf("got %+v and %d files, want failed task without result", metadata, len(files))
+				}
+				return
+			}
+			if metadata.completed != task || metadata.failed.ID != 0 || len(files) != 2 || len(files[metadata.result]) == 0 {
+				t.Fatalf("got %+v and %d files, want published transcript", metadata, len(files))
+			}
+		})
+	}
 }
 
 func TestTaskHandlerRecordsFailure(t *testing.T) {
@@ -98,13 +151,15 @@ func TestTaskHandlerRecordsFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := &taskMetadata{}
 			files := memoryFiles{{1}: []byte("audio")}
-			service := recordingService(t, meetings.RecordingConfig{Files: files, Metadata: metadata})
 			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
 			metadata.current = task
-			handle := service.TaskHandler(func(context.Context, worker.Task, io.Reader) (string, error) {
+			client := speechFunc(func(context.Context, io.Reader) (string, error) {
 				return "неполный ответ", tc.err
 			})
-			if err := handle(context.Background(), task); err != nil {
+			service := recordingService(t, meetings.RecordingConfig{
+				Files: files, Metadata: metadata, Queue: startQueue{}, Speech: client,
+			})
+			if err := service.HandleTask(context.Background(), task); err != nil {
 				t.Fatal(err)
 			}
 			if metadata.failed != task || metadata.reason != tc.want || metadata.completed.ID != 0 || len(files) != 1 {
@@ -131,13 +186,15 @@ func TestTaskHandlerPersistenceErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := &taskMetadata{err: tc.storeErr}
-			service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{{2}: []byte("текст")}, Metadata: metadata})
 			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
 			metadata.current = task
-			handle := service.TaskHandler(func(context.Context, worker.Task, io.Reader) (string, error) {
-				return "выжимка", tc.processErr
+			service := recordingService(t, meetings.RecordingConfig{
+				Files: memoryFiles{{2}: []byte("текст")}, Metadata: metadata, Queue: startQueue{},
+				Summarize: func(context.Context, io.Reader) (string, error) {
+					return "выжимка", tc.processErr
+				},
 			})
-			if err := handle(context.Background(), task); !errors.Is(err, tc.want) {
+			if err := service.HandleTask(context.Background(), task); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 			if tc.processErr == nil {
@@ -156,9 +213,8 @@ func TestTaskHandlerCancellation(t *testing.T) {
 	defer cancel()
 	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
 	metadata := &taskMetadata{current: task}
-	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{{1}: []byte("audio")}, Metadata: metadata})
 	calls := 0
-	handle := service.TaskHandler(func(ctx context.Context, _ worker.Task, input io.Reader) (string, error) {
+	client := speechFunc(func(ctx context.Context, input io.Reader) (string, error) {
 		calls++
 		cancel()
 		if _, err := input.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
@@ -166,8 +222,11 @@ func TestTaskHandlerCancellation(t *testing.T) {
 		}
 		return "", ctx.Err()
 	})
+	service := recordingService(t, meetings.RecordingConfig{
+		Files: memoryFiles{{1}: []byte("audio")}, Metadata: metadata, Queue: startQueue{}, Speech: client,
+	})
 	for range 2 {
-		if err := handle(ctx, task); !errors.Is(err, context.Canceled) {
+		if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) {
 			t.Fatalf("got %v, want cancellation", err)
 		}
 	}
@@ -193,12 +252,14 @@ func TestTaskHandlerCanceledWhileOpeningInput(t *testing.T) {
 	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
 	files := cancelOnOpen{memoryFiles{{1}: []byte("audio")}, cancel}
 	metadata := &taskMetadata{current: task}
-	service := recordingService(t, meetings.RecordingConfig{Files: files, Metadata: metadata})
-	handle := service.TaskHandler(func(context.Context, worker.Task, io.Reader) (string, error) {
+	client := speechFunc(func(context.Context, io.Reader) (string, error) {
 		t.Fatal("provider called after cancellation")
 		return "", nil
 	})
-	if err := handle(ctx, task); !errors.Is(err, context.Canceled) || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
+	service := recordingService(t, meetings.RecordingConfig{
+		Files: files, Metadata: metadata, Queue: startQueue{}, Speech: client,
+	})
+	if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
 		t.Fatalf("after cancellation during Open: %v, %+v", err, metadata)
 	}
 }

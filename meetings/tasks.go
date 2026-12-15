@@ -17,43 +17,58 @@ type TaskError string
 func (e TaskError) Error() string { return string(e) }
 
 // TaskProcessor читает оригинал или расшифровку с начала.
-type TaskProcessor func(ctx context.Context, task worker.Task, input io.Reader) (string, error)
+type TaskProcessor func(ctx context.Context, input io.Reader) (string, error)
 
-// TaskHandler сохраняет текст или причину сбоя. Ошибки сохранения возвращает пулу.
-func (s *RecordingService) TaskHandler(process TaskProcessor) func(context.Context, worker.Task) error {
-	if process == nil {
+// HandleTask сохраняет текст или причину сбоя. Ошибки сохранения возвращает пулу.
+func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) error {
+	record, current, err := s.lookupOperation(ctx, task.MeetingID, task.Operation)
+	if err != nil {
+		return err
+	}
+	if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
 		return nil
 	}
-	return func(ctx context.Context, task worker.Task) error {
-		record, current, err := s.lookupOperation(ctx, task.MeetingID, task.Operation)
-		if err != nil {
-			return err
-		}
-		if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
-			return nil
-		}
-		text, processErr := s.processInput(ctx, record, task, process)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if processErr != nil {
-			reason := failureReason(task.Operation, processErr)
-			err := s.config.Metadata.FailTask(ctx, task, reason)
-			if err != nil && !errors.Is(err, worker.ErrTaskNotActive) {
-				return fmt.Errorf("record failure of task %d: %w", task.ID, err)
-			}
-			return nil
-		}
-		err = s.CompleteTask(ctx, task, text)
-		if errors.Is(err, worker.ErrTaskNotActive) {
-			return nil
-		}
+	text, processErr := s.processInput(ctx, record, task.Operation)
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if processErr != nil {
+		reason := failureReason(task.Operation, processErr)
+		err := s.config.Metadata.FailTask(ctx, task, reason)
+		if err != nil && !errors.Is(err, worker.ErrTaskNotActive) {
+			return fmt.Errorf("record failure of task %d: %w", task.ID, err)
+		}
+		return nil
+	}
+	err = s.CompleteTask(ctx, task, text)
+	if errors.Is(err, worker.ErrTaskNotActive) {
+		return nil
+	}
+	return err
+}
+
+func (s *RecordingService) taskInput(record storage.StatusRecord, op worker.Operation) (storage.FileKey, TaskProcessor, error) {
+	switch op {
+	case worker.OperationTranscribe:
+		if s.config.Speech == nil {
+			return storage.FileKey{}, nil, ErrProviderDisabled
+		}
+		return record.OriginalKey, s.config.Speech.Transcribe, nil
+	case worker.OperationSummarize:
+		if MeetingState(record.Transcription.State) != StateTranscribed {
+			return storage.FileKey{}, nil, ErrTranscriptionNotReady
+		}
+		if s.config.Summarize == nil {
+			return storage.FileKey{}, nil, ErrProviderDisabled
+		}
+		return record.Transcription.ResultKey, s.config.Summarize, nil
+	default:
+		return storage.FileKey{}, nil, worker.ErrInvalidOperation
 	}
 }
 
-func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, task worker.Task, process TaskProcessor) (string, error) {
-	key, err := inputKey(record, task.Operation)
+func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) (string, error) {
+	key, process, err := s.taskInput(record, op)
 	if err != nil {
 		return "", err
 	}
@@ -66,7 +81,7 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return process(ctx, task, recordingReader{ctx, input})
+	return process(ctx, recordingReader{ctx, input})
 }
 
 func failureReason(operation worker.Operation, err error) string {
@@ -77,6 +92,9 @@ func failureReason(operation worker.Operation, err error) string {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Истекло время ожидания ответа"
+	}
+	if errors.Is(err, ErrProviderDisabled) {
+		return "Провайдер обработки отключён"
 	}
 	if operation == worker.OperationSummarize {
 		return "Не удалось составить выжимку"

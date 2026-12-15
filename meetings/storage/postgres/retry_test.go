@@ -18,15 +18,9 @@ func TestConcurrentRetries(t *testing.T) {
 	defer cancel()
 	db := testDB(t)
 	store := NewMetadataStore(db)
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db), SpeechEnabled: true, LLMEnabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	audio := strings.Repeat("audio\x00\xff", 50000)
 	transcript := strings.Repeat("Текст встречи.\n", 15000)
-	id, err := service.AcceptRecording(ctx, "delivery", strings.NewReader(audio))
+	id, err := recordingService(t, db).AcceptRecording(ctx, "delivery", strings.NewReader(audio))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,16 +31,9 @@ func TestConcurrentRetries(t *testing.T) {
 		{worker.OperationTranscribe, audio, transcript},
 		{worker.OperationSummarize, transcript, "Выжимка"},
 	} {
-		start, err := service.Start(ctx, id, tc.op)
-		if err != nil {
-			t.Fatal(err)
-		}
 		calls := 0
-		handle := service.TaskHandler(func(_ context.Context, task worker.Task, input io.Reader) (string, error) {
+		process := func(_ context.Context, input io.Reader) (string, error) {
 			calls++
-			if task.ID != start.TaskID || task.Operation != tc.op || task.Attempt != int64(calls) {
-				t.Fatalf("unexpected task %+v on call %d", task, calls)
-			}
 			if calls == 1 {
 				_, _ = io.CopyN(io.Discard, input, 10)
 				return "", meetings.TaskError("Сбой провайдера")
@@ -56,8 +43,26 @@ func TestConcurrentRetries(t *testing.T) {
 				t.Fatalf("retry %s read %d bytes, %v; want %d", tc.op, len(got), err, len(tc.input))
 			}
 			return tc.output, nil
+		}
+		service, err := meetings.NewRecordingService(meetings.RecordingConfig{
+			Metadata: store, Queue: store, Files: NewFileStore(db),
+			Speech: speechFunc(process), Summarize: process,
 		})
-		if err := handle(ctx, claimTask(t, store)); err != nil {
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, err := service.Start(ctx, id, tc.op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle := func() error {
+			task := claimTask(t, store)
+			if task.ID != start.TaskID || task.Operation != tc.op || task.Attempt != int64(calls+1) {
+				t.Fatalf("unexpected task %+v on call %d", task, calls+1)
+			}
+			return service.HandleTask(ctx, task)
+		}
+		if err := handle(); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := service.Start(ctx, id, tc.op); !errors.Is(err, worker.ErrTaskFailed) {
@@ -87,7 +92,7 @@ func TestConcurrentRetries(t *testing.T) {
 				t.Fatalf("retry returned %+v, %v; want %+v", r.result, r.err, start)
 			}
 		}
-		if err := handle(ctx, claimTask(t, store)); err != nil {
+		if err := handle(); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := service.Retry(ctx, id, tc.op); err != nil || got.TaskID != 0 || got.Text != tc.output {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -147,7 +148,19 @@ func TestCompleteTaskLostReply(t *testing.T) {
 func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
-	service := recordingService(t, db)
+	const reason = "Сервис выжимки недоступен"
+	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Metadata: store, Queue: store, Files: NewFileStore(db),
+		Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
+			return "Вторая встреча", nil
+		}),
+		Summarize: func(context.Context, io.Reader) (string, error) {
+			return "", meetings.TaskError(reason)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	first := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	second, err := service.AcceptRecording(ctx, "second", strings.NewReader("audio"))
@@ -162,17 +175,10 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	insertCreatedTask(t, db, first, "summarize")
 	insertCreatedTask(t, db, second, "transcribe")
 
-	const reason = "Сервис выжимки недоступен"
-	handle := service.TaskHandler(func(_ context.Context, task worker.Task, _ io.Reader) (string, error) {
-		if task.MeetingID == first {
-			return "", meetings.TaskError(reason)
-		}
-		return "Вторая встреча", nil
-	})
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	w, err := local.NewWorker(store, func(ctx context.Context, task worker.Task) error {
-		err := handle(ctx, task)
+		err := service.HandleTask(ctx, task)
 		if err == nil && task.MeetingID == second {
 			cancel()
 		}
@@ -201,7 +207,12 @@ func TestWorkerReportsFailureWriteError(t *testing.T) {
 	db := testDB(t)
 	db.SetMaxOpenConns(1)
 	store := NewMetadataStore(db)
-	service := recordingService(t, db)
+	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Metadata: store, Queue: store, Files: NewFileStore(db), Speech: speech.TestClient{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	id, err := service.AcceptRecording(context.Background(), "first", strings.NewReader("audio"))
 	if err != nil {
 		t.Fatal(err)
@@ -210,10 +221,7 @@ func TestWorkerReportsFailureWriteError(t *testing.T) {
 	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CONSTRAINT block_failure CHECK (state <> 'failed')"); err != nil {
 		t.Fatal(err)
 	}
-	handle := service.TaskHandler(func(context.Context, worker.Task, io.Reader) (string, error) {
-		return "", meetings.TaskError("Сервис распознавания недоступен")
-	})
-	w, err := local.NewWorker(store, handle, local.Config{})
+	w, err := local.NewWorker(store, service.HandleTask, local.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
