@@ -7,11 +7,13 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/disk"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 	"github.com/lib/pq"
 )
 
@@ -153,4 +155,84 @@ func TestCompleteTaskLostReply(t *testing.T) {
 		t.Fatalf("after lost response: got %+v, %v", status, err)
 	}
 	checkPublishedText(t, db, files, task, text)
+}
+
+func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	service := recordingService(t, db)
+	ctx := context.Background()
+	first := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	second := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{2}, Size: 1})
+	insertCreatedTask(t, db, first, "transcribe")
+	transcription := claimTask(t, store)
+	if err := service.CompleteTask(ctx, transcription, "Первая встреча"); err != nil {
+		t.Fatal(err)
+	}
+	insertCreatedTask(t, db, first, "summarize")
+	insertCreatedTask(t, db, second, "transcribe")
+
+	const reason = "Сервис выжимки недоступен"
+	handle := service.TaskHandler(func(_ context.Context, task worker.Task) (string, error) {
+		if task.MeetingID == first {
+			return "", meetings.TaskError(reason)
+		}
+		return "Вторая встреча", nil
+	})
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	w, err := local.NewWorker(store, func(ctx context.Context, task worker.Task) error {
+		err := handle(ctx, task)
+		if err == nil && task.MeetingID == second {
+			cancel()
+		}
+		return err
+	}, local.Config{Concurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Run(runCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run returned %v, want cancellation after the second task", err)
+	}
+	status, err := service.Status(ctx, first)
+	if err != nil || status.Summary.State != meetings.StateFailed || status.Summary.ErrorMessage != reason ||
+		status.Transcription.State != meetings.StateTranscribed {
+		t.Fatalf("first meeting: got %+v, %v", status, err)
+	}
+	status, err = service.Status(ctx, second)
+	if err != nil || status.State != meetings.StateTranscribed {
+		t.Fatalf("second meeting: got %+v, %v", status, err)
+	}
+	files := NewFileStore(db)
+	checkPublishedText(t, db, files, transcription, "Первая встреча")
+	checkPublishedText(t, db, files, worker.Task{MeetingID: second, Operation: worker.OperationTranscribe}, "Вторая встреча")
+}
+
+func TestWorkerReportsFailureWriteError(t *testing.T) {
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	service := recordingService(t, db)
+	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	insertCreatedTask(t, db, id, "transcribe")
+	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CONSTRAINT block_failure CHECK (state <> 'failed')"); err != nil {
+		t.Fatal(err)
+	}
+	handle := service.TaskHandler(func(context.Context, worker.Task) (string, error) {
+		return "", meetings.TaskError("Сервис распознавания недоступен")
+	})
+	w, err := local.NewWorker(store, handle, local.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = w.Run(ctx)
+	var pgErr *pq.Error
+	if !errors.As(err, &pgErr) || pgErr.Constraint != "block_failure" {
+		t.Fatalf("Run returned %v, want the error from saving the failure", err)
+	}
+	status, err := service.Status(ctx, id)
+	if err != nil || status.State != meetings.StateProcessing || status.ErrorMessage != "" {
+		t.Fatalf("after rollback: got %+v, %v", status, err)
+	}
 }

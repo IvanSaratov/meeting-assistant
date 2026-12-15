@@ -280,8 +280,13 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 				<-release
 				return ctx.Err()
 			}
-			_, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
+			cancel, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
 			receive(t, stopping)
+			if source == "handler" {
+				// Ошибка уже остановила пул. Отмена при ожидании второго обработчика
+				// не должна скрывать причину остановки.
+				cancel()
+			}
 			select {
 			case err := <-done:
 				t.Fatalf("Run returned before the handler exited: %v", err)

@@ -29,7 +29,8 @@ var _ worker.Worker = (*Worker)(nil)
 
 // NewWorker принимает очередь и обработчик. Каждая выданная задача передаётся
 // обработчику, даже если во время выдачи был отменён контекст.
-// Обработчик может вызываться параллельно и сам сохраняет результат задачи.
+// Обработчик может вызываться параллельно. После сохранения результата или
+// причины сбоя он возвращает nil. Возвращённая ошибка останавливает пул.
 func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task) error, cfg Config) (*Worker, error) {
 	if queue == nil || handle == nil {
 		return nil, errors.New("task queue and handler are required")
@@ -76,10 +77,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		}()
 	}
 	pool.Wait()
-	if err := ctx.Err(); err != nil {
+	// Внешняя отмена во время остановки не должна скрыть первую ошибку пула.
+	cause := context.Cause(poolCtx)
+	if err := ctx.Err(); err != nil && errors.Is(cause, context.Cause(ctx)) {
 		return err
 	}
-	return context.Cause(poolCtx)
+	return cause
 }
 
 func (w *Worker) work(ctx context.Context, pollTurn chan struct{}) error {
