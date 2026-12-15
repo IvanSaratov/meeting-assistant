@@ -18,6 +18,10 @@ func (queueFunc) Enqueue(context.Context, int64, worker.Operation) (int64, error
 	panic("unexpected Enqueue call from worker")
 }
 
+func (queueFunc) Retry(context.Context, worker.Task) error {
+	panic("unexpected Retry call from worker")
+}
+
 func (f queueFunc) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return f(ctx)
 }
@@ -42,6 +46,10 @@ func (q *memoryQueue) Enqueue(ctx context.Context, meetingID int64, operation wo
 	id := int64(len(q.tasks) + 1)
 	q.tasks = append(q.tasks, worker.Task{ID: id, MeetingID: meetingID, Operation: operation})
 	return id, nil
+}
+
+func (*memoryQueue) Retry(context.Context, worker.Task) error {
+	panic("unexpected Retry call from worker")
 }
 
 func (q *memoryQueue) Claim(ctx context.Context) (worker.Task, bool, error) {

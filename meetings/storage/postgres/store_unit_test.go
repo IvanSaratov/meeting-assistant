@@ -154,8 +154,8 @@ func TestStatusReadsBothOperations(t *testing.T) {
 	created := time.Unix(1000, 0).UTC()
 	first, second := created.Add(time.Minute), created.Add(2*time.Minute)
 	columns := []string{"id", "created_at", "original_key",
-		"id", "state", "state_changed_at", "error_message", "result_key",
-		"id", "state", "state_changed_at", "error_message", "result_key"}
+		"id", "attempt", "state", "state_changed_at", "error_message", "result_key",
+		"id", "attempt", "state", "state_changed_at", "error_message", "result_key"}
 	for _, tc := range []struct {
 		name    string
 		rows    *sqlmock.Rows
@@ -164,30 +164,30 @@ func TestStatusReadsBothOperations(t *testing.T) {
 	}{
 		{
 			name: "without tasks",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 0, "", nil, "", nil, 0, "", nil, "", nil),
+			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original},
 		},
 		{
 			name: "unknown transition time",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 73, "failed", nil, "timeout", nil, 0, "", nil, "", nil),
+			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 73, 0, "failed", nil, "timeout", nil, 0, 0, "", nil, "", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
 				Transcription: storage.OperationRecord{TaskID: 73, State: "failed", ErrorMessage: "timeout"}},
 		},
 		{
 			name: "summary failed",
 			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:],
-				73, "transcribed", first, "", transcript[:], 74, "failed", second, "timeout", nil),
+				73, 1, "transcribed", first, "", transcript[:], 74, 2, "failed", second, "timeout", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
-				Transcription: storage.OperationRecord{TaskID: 73, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
-				Summary:       storage.OperationRecord{TaskID: 74, State: "failed", StateChangedAt: second, ErrorMessage: "timeout"}},
+				Transcription: storage.OperationRecord{TaskID: 73, Attempt: 1, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
+				Summary:       storage.OperationRecord{TaskID: 74, Attempt: 2, State: "failed", StateChangedAt: second, ErrorMessage: "timeout"}},
 		},
 		{
 			name: "both ready",
 			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:],
-				73, "transcribed", first, "", transcript[:], 74, "summarized", second, "", summary[:]),
+				73, 1, "transcribed", first, "", transcript[:], 74, 3, "summarized", second, "", summary[:]),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
-				Transcription: storage.OperationRecord{TaskID: 73, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
-				Summary:       storage.OperationRecord{TaskID: 74, State: "summarized", StateChangedAt: second, ResultKey: summary}},
+				Transcription: storage.OperationRecord{TaskID: 73, Attempt: 1, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
+				Summary:       storage.OperationRecord{TaskID: 74, Attempt: 3, State: "summarized", StateChangedAt: second, ResultKey: summary}},
 		},
 		{name: "missing meeting", rows: sqlmock.NewRows(columns), wantErr: storage.ErrMeetingNotFound},
 	} {

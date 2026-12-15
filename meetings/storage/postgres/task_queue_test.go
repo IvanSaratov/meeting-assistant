@@ -191,6 +191,32 @@ func TestEnqueueRejectsInvalidOperation(t *testing.T) {
 	}
 }
 
+func TestRetryFailedAttempt(t *testing.T) {
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
+	dbErr := errors.New("retry failed")
+	for _, tc := range []struct {
+		rows int64
+		want error
+	}{
+		{1, nil},
+		{0, worker.ErrTaskNotActive},
+		{0, dbErr},
+	} {
+		update := mock.ExpectExec(`attempt = \$4 AND state = 'failed'`).
+			WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt)
+		if tc.want == dbErr {
+			update.WillReturnError(dbErr)
+		} else {
+			update.WillReturnResult(sqlmock.NewResult(0, tc.rows))
+		}
+		if err := store.Retry(context.Background(), task); !errors.Is(err, tc.want) {
+			t.Fatalf("Retry: got %v, want %v", err, tc.want)
+		}
+	}
+}
+
 func TestFinishTask(t *testing.T) {
 	const activeAttempt = `attempt = \$4 AND state = 'processing'`
 	ctx := context.Background()

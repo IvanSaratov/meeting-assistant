@@ -86,7 +86,7 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	if _, err := db.Exec("ALTER TABLE processing_tasks DROP CONSTRAINT block_result"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("UPDATE processing_tasks SET state = 'created' WHERE id = $1", first.ID); err != nil {
+	if err := store.Retry(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	second := claimTask(t, store)
@@ -163,7 +163,10 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	service := recordingService(t, db)
 	ctx := context.Background()
 	first := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
-	second := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{2}, Size: 1})
+	second, err := service.AcceptRecording(ctx, "second", strings.NewReader("audio"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	insertCreatedTask(t, db, first, "transcribe")
 	transcription := claimTask(t, store)
 	if err := service.CompleteTask(ctx, transcription, "Первая встреча"); err != nil {
@@ -173,7 +176,7 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	insertCreatedTask(t, db, second, "transcribe")
 
 	const reason = "Сервис выжимки недоступен"
-	handle := service.TaskHandler(func(_ context.Context, task worker.Task) (string, error) {
+	handle := service.TaskHandler(func(_ context.Context, task worker.Task, _ io.Reader) (string, error) {
 		if task.MeetingID == first {
 			return "", meetings.TaskError(reason)
 		}
@@ -210,14 +213,18 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 
 func TestWorkerReportsFailureWriteError(t *testing.T) {
 	db := testDB(t)
+	db.SetMaxOpenConns(1)
 	store := NewMetadataStore(db)
 	service := recordingService(t, db)
-	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+	id, err := service.AcceptRecording(context.Background(), "first", strings.NewReader("audio"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	insertCreatedTask(t, db, id, "transcribe")
 	if _, err := db.Exec("ALTER TABLE processing_tasks ADD CONSTRAINT block_failure CHECK (state <> 'failed')"); err != nil {
 		t.Fatal(err)
 	}
-	handle := service.TaskHandler(func(context.Context, worker.Task) (string, error) {
+	handle := service.TaskHandler(func(context.Context, worker.Task, io.Reader) (string, error) {
 		return "", meetings.TaskError("Сервис распознавания недоступен")
 	})
 	w, err := local.NewWorker(store, handle, local.Config{})

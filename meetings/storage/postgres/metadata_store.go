@@ -69,8 +69,10 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
 	}
 	const query = `SELECT m.id, m.created_at, m.original_key,
-			COALESCE(t.id, 0), COALESCE(t.state, ''), t.state_changed_at, COALESCE(t.error_message, ''), t.result_key,
-			COALESCE(s.id, 0), COALESCE(s.state, ''), s.state_changed_at, COALESCE(s.error_message, ''), s.result_key
+			COALESCE(t.id, 0), COALESCE(t.attempt, 0), COALESCE(t.state, ''),
+			t.state_changed_at, COALESCE(t.error_message, ''), t.result_key,
+			COALESCE(s.id, 0), COALESCE(s.attempt, 0), COALESCE(s.state, ''),
+			s.state_changed_at, COALESCE(s.error_message, ''), s.result_key
 		FROM meetings AS m
 		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id AND t.operation = 'transcribe'
 		LEFT JOIN processing_tasks AS s ON s.meeting_id = m.id AND s.operation = 'summarize'
@@ -80,8 +82,10 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 	var transcriptionAt, summaryAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, query, meetingID).Scan(
 		&record.MeetingID, &record.CreatedAt, &original,
-		&record.Transcription.TaskID, &record.Transcription.State, &transcriptionAt, &record.Transcription.ErrorMessage, &transcript,
-		&record.Summary.TaskID, &record.Summary.State, &summaryAt, &record.Summary.ErrorMessage, &summary,
+		&record.Transcription.TaskID, &record.Transcription.Attempt, &record.Transcription.State,
+		&transcriptionAt, &record.Transcription.ErrorMessage, &transcript,
+		&record.Summary.TaskID, &record.Summary.Attempt, &record.Summary.State,
+		&summaryAt, &record.Summary.ErrorMessage, &summary,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.StatusRecord{}, storage.ErrMeetingNotFound

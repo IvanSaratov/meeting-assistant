@@ -13,6 +13,7 @@ import (
 
 var (
 	ErrProviderDisabled      = errors.New("provider is disabled")
+	ErrTaskNotStarted        = errors.New("task has not been started")
 	ErrTranscriptionNotReady = errors.New("transcription is not ready")
 )
 
@@ -22,45 +23,90 @@ type StartResult struct {
 	Text   string
 }
 
-// Start запускает операцию или возвращает существующую задачу либо её результат.
+// Start ставит операцию в очередь, только если задачи ещё нет.
 func (s *RecordingService) Start(ctx context.Context, meetingID int64, op worker.Operation) (StartResult, error) {
-	if err := ctx.Err(); err != nil {
-		return StartResult{}, err
-	}
-	var enabled bool
-	switch op {
-	case worker.OperationTranscribe:
-		enabled = s.config.SpeechEnabled
-	case worker.OperationSummarize:
-		enabled = s.config.LLMEnabled
-	default:
-		return StartResult{}, worker.ErrInvalidOperation
-	}
-	task, input, err := s.operationInput(ctx, meetingID, op)
+	record, task, err := s.lookupOperation(ctx, meetingID, op)
 	if err != nil {
 		return StartResult{}, err
 	}
-	if task.State == "" {
-		if !enabled {
-			return StartResult{}, ErrProviderDisabled
-		}
-		if err := s.config.Files.Check(ctx, input); err != nil {
-			return StartResult{}, err
-		}
-		id, err := s.config.Queue.Enqueue(ctx, meetingID, op)
-		if err == nil {
-			return StartResult{TaskID: id}, nil
-		}
-		if !errors.Is(err, worker.ErrTaskCompleted) {
-			return StartResult{}, err
-		}
-		// Между чтением статуса и постановкой другой запрос уже получил результат.
-		task, _, err = s.operationInput(ctx, meetingID, op)
-		if err != nil {
-			return StartResult{}, err
-		}
+	if task.State != "" {
+		return s.taskResult(ctx, task)
 	}
+	if err := s.checkInput(ctx, record, op); err != nil {
+		return StartResult{}, err
+	}
+	id, err := s.config.Queue.Enqueue(ctx, meetingID, op)
+	if err != nil {
+		return s.resolveQueueError(ctx, meetingID, op, err)
+	}
+	return StartResult{TaskID: id}, nil
+}
+
+// Retry возвращает в очередь только задачу с неудачной попыткой.
+func (s *RecordingService) Retry(ctx context.Context, meetingID int64, op worker.Operation) (StartResult, error) {
+	record, task, err := s.lookupOperation(ctx, meetingID, op)
+	if err != nil {
+		return StartResult{}, err
+	}
+	if MeetingState(task.State) != StateFailed {
+		return s.taskResult(ctx, task)
+	}
+	if err := s.checkInput(ctx, record, op); err != nil {
+		return StartResult{}, err
+	}
+	err = s.config.Queue.Retry(ctx, worker.Task{
+		ID: task.TaskID, MeetingID: meetingID, Operation: op, Attempt: task.Attempt,
+	})
+	if err != nil {
+		return s.resolveQueueError(ctx, meetingID, op, err)
+	}
+	return StartResult{TaskID: task.TaskID}, nil
+}
+
+func (s *RecordingService) lookupOperation(
+	ctx context.Context, meetingID int64, op worker.Operation,
+) (storage.StatusRecord, storage.OperationRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.StatusRecord{}, storage.OperationRecord{}, err
+	}
+	if op != worker.OperationTranscribe && op != worker.OperationSummarize {
+		return storage.StatusRecord{}, storage.OperationRecord{}, worker.ErrInvalidOperation
+	}
+	record, err := s.config.Metadata.Status(ctx, meetingID)
+	if op == worker.OperationTranscribe {
+		return record, record.Transcription, err
+	}
+	return record, record.Summary, err
+}
+
+func (s *RecordingService) checkInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) error {
+	input, err := inputKey(record, op)
+	if err != nil {
+		return err
+	}
+	if op == worker.OperationTranscribe && !s.config.SpeechEnabled ||
+		op == worker.OperationSummarize && !s.config.LLMEnabled {
+		return ErrProviderDisabled
+	}
+	return s.config.Files.Check(ctx, input)
+}
+
+func (s *RecordingService) resolveQueueError(ctx context.Context, meetingID int64, op worker.Operation, cause error) (StartResult, error) {
+	if !errors.Is(cause, worker.ErrTaskCompleted) && !errors.Is(cause, worker.ErrTaskNotActive) {
+		return StartResult{}, cause
+	}
+	// Другой запрос уже изменил задачу. Даже при новом сбое повторно её не ставим.
+	_, task, err := s.lookupOperation(ctx, meetingID, op)
+	if err != nil {
+		return StartResult{}, err
+	}
+	return s.taskResult(ctx, task)
+}
+
+func (s *RecordingService) taskResult(ctx context.Context, task storage.OperationRecord) (StartResult, error) {
 	switch MeetingState(task.State) {
+	case "":
+		return StartResult{}, ErrTaskNotStarted
 	case StateCreated, StateProcessing:
 		return StartResult{TaskID: task.TaskID}, nil
 	case StateFailed:
@@ -73,18 +119,18 @@ func (s *RecordingService) Start(ctx context.Context, meetingID int64, op worker
 	}
 }
 
-func (s *RecordingService) operationInput(ctx context.Context, meetingID int64, op worker.Operation) (storage.OperationRecord, storage.FileKey, error) {
-	record, err := s.config.Metadata.Status(ctx, meetingID)
-	if err != nil {
-		return storage.OperationRecord{}, storage.FileKey{}, err
+func inputKey(record storage.StatusRecord, op worker.Operation) (storage.FileKey, error) {
+	switch op {
+	case worker.OperationTranscribe:
+		return record.OriginalKey, nil
+	case worker.OperationSummarize:
+		if MeetingState(record.Transcription.State) != StateTranscribed {
+			return storage.FileKey{}, ErrTranscriptionNotReady
+		}
+		return record.Transcription.ResultKey, nil
+	default:
+		return storage.FileKey{}, worker.ErrInvalidOperation
 	}
-	if op == worker.OperationTranscribe {
-		return record.Transcription, record.OriginalKey, nil
-	}
-	if record.Summary.State == "" && MeetingState(record.Transcription.State) != StateTranscribed {
-		return storage.OperationRecord{}, storage.FileKey{}, ErrTranscriptionNotReady
-	}
-	return record.Summary, record.Transcription.ResultKey, nil
 }
 
 func (s *RecordingService) readText(ctx context.Context, key storage.FileKey) (string, error) {

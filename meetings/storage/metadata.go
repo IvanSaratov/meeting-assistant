@@ -15,6 +15,7 @@ var ErrMeetingNotFound = errors.New("meeting not found")
 // OperationRecord хранит состояние одной задачи. Пустое состояние означает, что задачи нет.
 type OperationRecord struct {
 	TaskID         int64
+	Attempt        int64
 	State          string
 	StateChangedAt time.Time
 	ErrorMessage   string

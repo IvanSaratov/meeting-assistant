@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
@@ -14,18 +16,23 @@ type TaskError string
 
 func (e TaskError) Error() string { return string(e) }
 
+// TaskProcessor читает оригинал или расшифровку с начала.
+type TaskProcessor func(ctx context.Context, task worker.Task, input io.Reader) (string, error)
+
 // TaskHandler сохраняет текст или причину сбоя. Ошибки сохранения возвращает пулу.
-func (s *RecordingService) TaskHandler(
-	process func(context.Context, worker.Task) (string, error),
-) func(context.Context, worker.Task) error {
+func (s *RecordingService) TaskHandler(process TaskProcessor) func(context.Context, worker.Task) error {
 	if process == nil {
 		return nil
 	}
 	return func(ctx context.Context, task worker.Task) error {
-		if err := ctx.Err(); err != nil {
+		record, current, err := s.lookupOperation(ctx, task.MeetingID, task.Operation)
+		if err != nil {
 			return err
 		}
-		text, processErr := process(ctx, task)
+		if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
+			return nil
+		}
+		text, processErr := s.processInput(ctx, record, task, process)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -37,12 +44,29 @@ func (s *RecordingService) TaskHandler(
 			}
 			return nil
 		}
-		err := s.CompleteTask(ctx, task, text)
+		err = s.CompleteTask(ctx, task, text)
 		if errors.Is(err, worker.ErrTaskNotActive) {
 			return nil
 		}
 		return err
 	}
+}
+
+func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, task worker.Task, process TaskProcessor) (string, error) {
+	key, err := inputKey(record, task.Operation)
+	if err != nil {
+		return "", err
+	}
+	input, err := s.config.Files.Open(ctx, key)
+	if err != nil {
+		return "", TaskError("Не удалось открыть исходные данные для обработки")
+	}
+	// Освобождаем соединение с хранилищем до записи результата или ошибки.
+	defer input.Close()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return process(ctx, task, recordingReader{ctx, input})
 }
 
 func failureReason(operation worker.Operation, err error) string {

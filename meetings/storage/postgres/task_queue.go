@@ -57,6 +57,18 @@ func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation 
 	}
 }
 
+// Retry возвращает в очередь только ту попытку, сбой которой видел вызывающий код.
+func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL connection pool is not configured")
+	}
+	const query = `UPDATE processing_tasks
+		SET state = 'created', error_message = NULL
+		WHERE id = $1 AND meeting_id = $2 AND operation = $3
+			AND attempt = $4 AND state = 'failed'`
+	return checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt))
+}
+
 // Claim берёт старейшую задачу, пропуская задачи, занятые другими воркерами.
 func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	if s == nil || s.db == nil {
@@ -127,7 +139,10 @@ func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state 
 		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3
 			AND attempt = $4 AND state = 'processing'`
-	result, err := s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason)
+	return checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason))
+}
+
+func checkTaskUpdate(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
