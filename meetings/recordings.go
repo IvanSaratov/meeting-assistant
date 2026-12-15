@@ -27,11 +27,11 @@ type RecordingConfig struct {
 	Queue     worker.TaskQueue
 	Speech    speech.Client
 	Summarize TaskProcessor
-	// SpeechTimeout ограничивает чтение записи и распознавание. Ноль оставляет срок контекста.
+	// SpeechTimeout ограничивает чтение записи и распознавание. По умолчанию 30 минут.
 	SpeechTimeout time.Duration
-	// MaxBytes ограничивает размер одного оригинала.
+	// MaxBytes ограничивает размер оригинала. По умолчанию 256 МиБ.
 	MaxBytes int64
-	// TempDir задаёт каталог для подготовки входного потока.
+	// TempDir должен вмещать по одному файлу на каждую одновременную загрузку.
 	TempDir string
 }
 
@@ -55,7 +55,11 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 		return nil, errors.New("speech timeout must be non-negative")
 	}
 	if config.MaxBytes == 0 {
-		config.MaxBytes = 5 << 20
+		// Два часа PCM 16 кГц, 16 бит, моно занимают около 220 МиБ.
+		config.MaxBytes = 256 << 20
+	}
+	if config.SpeechTimeout == 0 {
+		config.SpeechTimeout = 30 * time.Minute
 	}
 	return &RecordingService{config: config}, nil
 }

@@ -31,7 +31,7 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	}
 	// Для сохранения ошибки после таймаута нужен исходный контекст воркера.
 	processCtx := ctx
-	if task.Operation == worker.OperationTranscribe && s.config.SpeechTimeout > 0 {
+	if task.Operation == worker.OperationTranscribe {
 		var cancel context.CancelFunc
 		processCtx, cancel = context.WithTimeout(ctx, s.config.SpeechTimeout)
 		defer cancel()

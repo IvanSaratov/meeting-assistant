@@ -56,6 +56,15 @@ func TestTranscribeReadError(t *testing.T) {
 	}
 }
 
+func TestTranscribeRejectsEarlyExit(t *testing.T) {
+	binary := testBinary(t, "head -c 1 >/dev/null; echo partial")
+	input := strings.NewReader(strings.Repeat("a", 1<<20))
+	text, err := cli.Transcribe(context.Background(), input, binary)
+	if text != "" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("got %q, %v; want unexpected EOF without partial text", text, err)
+	}
+}
+
 func TestCancellation(t *testing.T) {
 	// Дочерний процесс, как и FFmpeg, запущен отдельно от клиента.
 	binary := testBinary(t, "echo partial; sleep 3 & wait")

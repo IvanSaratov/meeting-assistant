@@ -30,7 +30,7 @@ func Transcribe(ctx context.Context, recording io.Reader, binary string, args ..
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if input.err != nil {
+	if input.err != nil && input.err != io.EOF {
 		return "", fmt.Errorf("read recording: %w", input.err)
 	}
 	if err != nil {
@@ -43,6 +43,10 @@ func Transcribe(ctx context.Context, recording io.Reader, binary string, args ..
 		}
 		return "", fmt.Errorf("run speech client: %w", err)
 	}
+	// Процесс может закрыть stdin раньше времени и завершиться с кодом 0.
+	if !input.done {
+		return "", fmt.Errorf("send recording: %w", io.ErrUnexpectedEOF)
+	}
 	text := strings.TrimSpace(output.String())
 	if text == "" {
 		return "", speech.ErrNoSpeech
@@ -52,14 +56,20 @@ func Transcribe(ctx context.Context, recording io.Reader, binary string, args ..
 
 // При обрыве потока код выхода процесса может скрыть ошибку хранилища.
 type audioInput struct {
-	src io.Reader
-	err error
+	src  io.Reader
+	err  error
+	done bool
 }
 
 func (in *audioInput) Read(p []byte) (int, error) {
-	n, err := in.src.Read(p)
-	if err != nil && err != io.EOF {
+	if in.err == nil {
+		n, err := in.src.Read(p)
 		in.err = err
+		// При данных вместе с EOF ждём, пока последняя порция уйдёт в stdin.
+		if n > 0 {
+			return n, nil
+		}
 	}
-	return n, err
+	in.done = in.err == io.EOF
+	return 0, in.err
 }

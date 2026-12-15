@@ -176,9 +176,9 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	temp := t.TempDir()
 	store := make(memoryFiles)
 	registry := &registrationProbe{}
-	service := recordingService(t, meetings.RecordingConfig{Files: store, Metadata: registry, TempDir: temp})
+	const limit = 1024
+	service := recordingService(t, meetings.RecordingConfig{Files: store, Metadata: registry, TempDir: temp, MaxBytes: limit})
 
-	const limit = 5 << 20
 	exact := make([]byte, limit)
 	broken := errors.New("upload interrupted")
 	for _, tc := range []struct {
@@ -205,6 +205,9 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 	}
 	if reg := registry.registered[0]; reg.Key != sha256.Sum256([]byte("exact")) || reg.Size != limit || reg.SHA256 != sha256.Sum256(exact) {
 		t.Fatalf("unexpected recording metadata: %+v", reg)
+	}
+	if files, err := os.ReadDir(temp); err != nil || len(files) != 0 {
+		t.Fatalf("temporary directory after upload: entries %v, error %v", files, err)
 	}
 }
 
