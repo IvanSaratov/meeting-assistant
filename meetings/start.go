@@ -3,9 +3,6 @@ package meetings
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -109,14 +106,9 @@ func (s *RecordingService) taskResult(ctx context.Context, task storage.Operatio
 		return StartResult{}, ErrTaskNotStarted
 	case StateCreated, StateProcessing:
 		return StartResult{TaskID: task.TaskID}, nil
-	case StateFailed:
-		return StartResult{}, worker.ErrTaskFailed
-	case StateTranscribed, StateSummarized:
-		text, err := s.readText(ctx, task.ResultKey)
-		return StartResult{Text: text}, err
-	default:
-		return StartResult{}, fmt.Errorf("unexpected task state %q", task.State)
 	}
+	text, err := s.readText(ctx, task)
+	return StartResult{Text: text}, err
 }
 
 func inputKey(record storage.StatusRecord, op worker.Operation) (storage.FileKey, error) {
@@ -131,17 +123,4 @@ func inputKey(record storage.StatusRecord, op worker.Operation) (storage.FileKey
 	default:
 		return storage.FileKey{}, worker.ErrInvalidOperation
 	}
-}
-
-func (s *RecordingService) readText(ctx context.Context, key storage.FileKey) (string, error) {
-	file, err := s.config.Files.Open(ctx, key)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	var text strings.Builder
-	if _, err := io.Copy(&text, recordingReader{ctx, file}); err != nil {
-		return "", err
-	}
-	return text.String(), nil
 }

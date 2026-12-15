@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"strings"
@@ -26,26 +25,11 @@ func claimTask(t *testing.T, store *MetadataStore) worker.Task {
 	return task
 }
 
-func checkPublishedText(t *testing.T, db *sql.DB, files storage.FileStore, task worker.Task, want string) {
+func checkPublishedText(t *testing.T, ctx context.Context, service *meetings.RecordingService, task worker.Task, want string) {
 	t.Helper()
-	var raw []byte
-	err := db.QueryRow(`SELECT result_key FROM processing_tasks WHERE meeting_id = $1 AND operation = $2`,
-		task.MeetingID, task.Operation).Scan(&raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := decodeFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := files.Open(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	got, err := io.ReadAll(file)
-	if err != nil || string(got) != want {
-		t.Fatalf("published text: got %d bytes, %v; want original %d bytes", len(got), err, len(want))
+	got, err := service.ReadResult(ctx, task.MeetingID, task.Operation)
+	if err != nil || got != want {
+		t.Fatalf("ReadResult(%d, %s): got %d bytes, %v; want %d bytes", task.MeetingID, task.Operation, len(got), err, len(want))
 	}
 }
 
@@ -74,6 +58,9 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	status, err := service.Status(ctx, id)
 	if err != nil || status.State != meetings.StateProcessing {
 		t.Fatalf("after rollback: got %+v, %v; want processing", status, err)
+	}
+	if got, err := service.ReadResult(ctx, id, first.Operation); !errors.Is(err, meetings.ErrResultNotReady) || got != "" {
+		t.Fatalf("after rollback: got %q, %v; want no published result", got, err)
 	}
 	if err := store.FailTask(ctx, first, "publication failed"); err != nil {
 		t.Fatal(err)
@@ -107,7 +94,7 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	if err != nil || record.Transcription.State != "transcribed" || record.Transcription.ErrorMessage != "" {
 		t.Fatalf("after retry: got %+v, %v", record, err)
 	}
-	checkPublishedText(t, db, NewFileStore(db), second, text)
+	checkPublishedText(t, ctx, service, second, text)
 }
 
 type lostCompletionReply struct {
@@ -154,7 +141,7 @@ func TestCompleteTaskLostReply(t *testing.T) {
 	if err != nil || status.Summary.State != meetings.StateSummarized || status.Summary.ErrorMessage != "" {
 		t.Fatalf("after lost response: got %+v, %v", status, err)
 	}
-	checkPublishedText(t, db, files, task, text)
+	checkPublishedText(t, ctx, service, task, text)
 }
 
 func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
@@ -206,9 +193,8 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	if err != nil || status.State != meetings.StateTranscribed {
 		t.Fatalf("second meeting: got %+v, %v", status, err)
 	}
-	files := NewFileStore(db)
-	checkPublishedText(t, db, files, transcription, "Первая встреча")
-	checkPublishedText(t, db, files, worker.Task{MeetingID: second, Operation: worker.OperationTranscribe}, "Вторая встреча")
+	checkPublishedText(t, ctx, service, transcription, "Первая встреча")
+	checkPublishedText(t, ctx, service, worker.Task{MeetingID: second, Operation: worker.OperationTranscribe}, "Вторая встреча")
 }
 
 func TestWorkerReportsFailureWriteError(t *testing.T) {

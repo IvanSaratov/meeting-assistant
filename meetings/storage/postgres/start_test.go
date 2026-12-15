@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
@@ -34,6 +35,12 @@ func TestStartMeetingOperations(t *testing.T) {
 	if _, err := service.Start(ctx, id, worker.OperationSummarize); !errors.Is(err, meetings.ErrTranscriptionNotReady) {
 		t.Fatalf("summary before transcription: %v", err)
 	}
+	if _, err := service.ReadResult(ctx, id, worker.OperationTranscribe); !errors.Is(err, meetings.ErrResultNotReady) {
+		t.Fatalf("before start: %v, want ErrResultNotReady", err)
+	}
+	if _, err := service.ReadResult(ctx, id+1, worker.OperationTranscribe); !errors.Is(err, storage.ErrMeetingNotFound) {
+		t.Fatalf("unknown meeting: %v, want ErrMeetingNotFound", err)
+	}
 	var count int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM processing_tasks").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("rejected commands created %d tasks, error %v", count, err)
@@ -59,6 +66,7 @@ func TestStartMeetingOperations(t *testing.T) {
 		if err := service.CompleteTask(ctx, task, tc.text); err != nil {
 			t.Fatal(err)
 		}
+		checkPublishedText(t, ctx, disabled, task, tc.text)
 		got, err := disabled.Start(ctx, id, tc.op)
 		if err != nil || got.TaskID != 0 || got.Text != tc.text {
 			t.Fatalf("saved %s: task %d, %d bytes, %v; want %d bytes", tc.op, got.TaskID, len(got.Text), err, len(tc.text))

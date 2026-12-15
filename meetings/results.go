@@ -5,11 +5,48 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
+
+// ErrResultNotReady означает, что операцию ещё не запустили или она не завершилась.
+var ErrResultNotReady = errors.New("meeting result is not ready")
+
+// ReadResult возвращает сохранённую расшифровку или выжимку без запуска обработки.
+func (s *RecordingService) ReadResult(ctx context.Context, meetingID int64, op worker.Operation) (string, error) {
+	_, task, err := s.lookupOperation(ctx, meetingID, op)
+	if err != nil {
+		return "", err
+	}
+	return s.readText(ctx, task)
+}
+
+func (s *RecordingService) readText(ctx context.Context, task storage.OperationRecord) (string, error) {
+	switch MeetingState(task.State) {
+	case "", StateCreated, StateProcessing:
+		return "", ErrResultNotReady
+	case StateFailed:
+		return "", worker.ErrTaskFailed
+	case StateTranscribed, StateSummarized:
+	default:
+		return "", fmt.Errorf("unexpected task state %q", task.State)
+	}
+	file, err := s.config.Files.Open(ctx, task.ResultKey)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	var text strings.Builder
+	if _, err := io.Copy(&text, recordingReader{ctx, file}); err != nil {
+		return "", err
+	}
+	return text.String(), nil
+}
 
 // CompleteTask публикует результат задачи после успешной записи текста.
 func (s *RecordingService) CompleteTask(ctx context.Context, task worker.Task, text string) error {
