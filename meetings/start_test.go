@@ -10,6 +10,7 @@ import (
 	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -22,10 +23,6 @@ type startQueue struct {
 
 func (q startQueue) Enqueue(_ context.Context, id int64, op worker.Operation) (int64, error) {
 	return q.enqueue(id, op)
-}
-
-func testSummary(context.Context, io.Reader) (string, error) {
-	return "Выжимка", nil
 }
 
 func TestStart(t *testing.T) {
@@ -46,7 +43,7 @@ func TestStart(t *testing.T) {
 	files := memoryFiles{original: []byte("audio"), transcript: []byte(text), summary: []byte(brief)}
 	disabled := meetings.RecordingConfig{}
 	withSpeech := meetings.RecordingConfig{Speech: speech.TestClient{}}
-	withSummary := meetings.RecordingConfig{Summarize: testSummary}
+	withSummary := meetings.RecordingConfig{LLM: llm.TestClient{}}
 	for _, tc := range []struct {
 		name      string
 		op        worker.Operation

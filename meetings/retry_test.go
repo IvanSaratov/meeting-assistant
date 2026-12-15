@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -49,7 +50,7 @@ func TestRetry(t *testing.T) {
 	ready := storage.OperationRecord{TaskID: 72, Attempt: 3, State: "transcribed", ResultKey: transcript}
 	files := memoryFiles{original: []byte("audio"), transcript: []byte("текст")}
 	withSpeech := meetings.RecordingConfig{Speech: speech.TestClient{}}
-	withSummary := meetings.RecordingConfig{Summarize: testSummary}
+	withSummary := meetings.RecordingConfig{LLM: llm.TestClient{}}
 	for _, tc := range []struct {
 		name       string
 		op         worker.Operation

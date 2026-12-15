@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -22,11 +23,11 @@ var (
 
 // RecordingConfig задаёт хранилища и доступные операции сервиса встреч.
 type RecordingConfig struct {
-	Files     storage.FileStore
-	Metadata  storage.MetadataStore
-	Queue     worker.TaskQueue
-	Speech    speech.Client
-	Summarize TaskProcessor
+	Files    storage.FileStore
+	Metadata storage.MetadataStore
+	Queue    worker.TaskQueue
+	Speech   speech.Client
+	LLM      llm.Client
 	// SpeechTimeout ограничивает чтение записи и распознавание. По умолчанию 30 минут.
 	SpeechTimeout time.Duration
 	// MaxBytes ограничивает размер оригинала. По умолчанию 256 МиБ.
@@ -45,7 +46,7 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	if config.Files == nil || config.Metadata == nil {
 		return nil, errors.New("file and metadata stores are required")
 	}
-	if (config.Speech != nil || config.Summarize != nil) && config.Queue == nil {
+	if (config.Speech != nil || config.LLM != nil) && config.Queue == nil {
 		return nil, errors.New("task queue is required when processing is enabled")
 	}
 	if config.MaxBytes < 0 {

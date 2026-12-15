@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
@@ -16,9 +15,6 @@ import (
 type TaskError string
 
 func (e TaskError) Error() string { return string(e) }
-
-// TaskProcessor читает оригинал или расшифровку с начала.
-type TaskProcessor func(ctx context.Context, input io.Reader) (string, error)
 
 // HandleTask сохраняет текст или причину сбоя. Ошибки сохранения возвращает пулу.
 func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) error {
@@ -58,30 +54,45 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	return err
 }
 
-func (s *RecordingService) taskInput(record storage.StatusRecord, op worker.Operation) (storage.FileKey, TaskProcessor, error) {
+func (s *RecordingService) taskInput(record storage.StatusRecord, op worker.Operation) (storage.FileKey, error) {
 	switch op {
 	case worker.OperationTranscribe:
 		if s.config.Speech == nil {
-			return storage.FileKey{}, nil, ErrProviderDisabled
+			return storage.FileKey{}, ErrProviderDisabled
 		}
-		return record.OriginalKey, s.config.Speech.Transcribe, nil
+		return record.OriginalKey, nil
 	case worker.OperationSummarize:
 		if MeetingState(record.Transcription.State) != StateTranscribed {
-			return storage.FileKey{}, nil, ErrTranscriptionNotReady
+			return storage.FileKey{}, ErrTranscriptionNotReady
 		}
-		if s.config.Summarize == nil {
-			return storage.FileKey{}, nil, ErrProviderDisabled
+		if s.config.LLM == nil {
+			return storage.FileKey{}, ErrProviderDisabled
 		}
-		return record.Transcription.ResultKey, s.config.Summarize, nil
+		return record.Transcription.ResultKey, nil
 	default:
-		return storage.FileKey{}, nil, worker.ErrInvalidOperation
+		return storage.FileKey{}, worker.ErrInvalidOperation
 	}
 }
 
 func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) (string, error) {
-	key, process, err := s.taskInput(record, op)
+	key, err := s.taskInput(record, op)
 	if err != nil {
 		return "", err
+	}
+	if op == worker.OperationSummarize {
+		// Закрываем файл расшифровки до обращения к LLM.
+		transcript, err := s.readTextFile(ctx, key)
+		if err != nil || strings.TrimSpace(transcript) == "" {
+			return "", TaskError("Не удалось прочитать расшифровку")
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		summary, err := s.config.LLM.Summarize(ctx, transcript)
+		if err == nil && strings.TrimSpace(summary) == "" {
+			return "", errors.New("empty summary")
+		}
+		return summary, err
 	}
 	input, err := s.config.Files.Open(ctx, key)
 	if err != nil {
@@ -92,7 +103,7 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return process(ctx, recordingReader{ctx, input})
+	return s.config.Speech.Transcribe(ctx, recordingReader{ctx, input})
 }
 
 func failureReason(operation worker.Operation, err error) string {

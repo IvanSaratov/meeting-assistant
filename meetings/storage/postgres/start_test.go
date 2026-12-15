@@ -3,12 +3,12 @@ package postgres
 import (
 	"context"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -21,8 +21,8 @@ func TestStartMeetingOperations(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	store := NewMetadataStore(db)
 	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db), Speech: speech.TestClient{},
-		Summarize: func(context.Context, io.Reader) (string, error) { return "Выжимка", nil },
+		Metadata: store, Queue: store, Files: NewFileStore(db),
+		Speech: speech.TestClient{}, LLM: llm.TestClient{},
 	})
 	if err != nil {
 		t.Fatal(err)

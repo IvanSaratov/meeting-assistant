@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/internal/testmeeting"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -19,6 +22,12 @@ type speechFunc func(context.Context, io.Reader) (string, error)
 
 func (f speechFunc) Transcribe(ctx context.Context, input io.Reader) (string, error) {
 	return f(ctx, input)
+}
+
+type llmFunc func(context.Context, string) (string, error)
+
+func (f llmFunc) Summarize(ctx context.Context, text string) (string, error) {
+	return f(ctx, text)
 }
 
 type taskMetadata struct {
@@ -70,7 +79,9 @@ func TestTaskHandlerReopensInput(t *testing.T) {
 			if tc.op == worker.OperationTranscribe {
 				cfg.Speech = speechFunc(process)
 			} else {
-				cfg.Summarize = process
+				cfg.LLM = llmFunc(func(ctx context.Context, text string) (string, error) {
+					return process(ctx, strings.NewReader(text))
+				})
 			}
 			handle := recordingService(t, cfg).HandleTask
 			task := worker.Task{ID: 73, MeetingID: 42, Operation: tc.op, Attempt: 1}
@@ -138,6 +149,104 @@ func TestHandleTranscription(t *testing.T) {
 	}
 }
 
+func TestHandleSummary(t *testing.T) {
+	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
+	metadata := &taskMetadata{current: task}
+	files := memoryFiles{{1}: []byte("audio"), {2}: []byte(testmeeting.Transcript)}
+	service := recordingService(t, meetings.RecordingConfig{
+		Metadata: metadata, Files: files, Queue: startQueue{}, LLM: llm.TestClient{},
+		Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
+			t.Fatal("summary triggered speech recognition")
+			return "", nil
+		}),
+	})
+	if err := service.HandleTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.completed != task || len(files) != 3 || string(files[metadata.result]) != testmeeting.Summary {
+		t.Fatalf("want a separate summary, got %+v and %d files", metadata, len(files))
+	}
+	if string(files[storage.FileKey{2}]) != testmeeting.Transcript {
+		t.Fatal("transcript changed")
+	}
+}
+
+func TestHandleSummaryFailure(t *testing.T) {
+	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
+	for _, tc := range []struct {
+		name   string
+		client llm.Client
+		reason string
+	}{
+		{"disabled after enqueue", nil, "Провайдер обработки отключён"},
+		{"empty response", llmFunc(func(context.Context, string) (string, error) {
+			return " \n", nil
+		}), "Не удалось составить выжимку"},
+		{"partial response", llmFunc(func(context.Context, string) (string, error) {
+			return "начало", errors.New("request token=secret")
+		}), "Не удалось составить выжимку"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata := &taskMetadata{current: task}
+			files := memoryFiles{{2}: []byte("текст встречи")}
+			service := recordingService(t, meetings.RecordingConfig{
+				Metadata: metadata, Files: files, Queue: startQueue{}, LLM: tc.client,
+			})
+			if err := service.HandleTask(context.Background(), task); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.failed != task || metadata.reason != tc.reason || metadata.completed.ID != 0 || len(files) != 1 {
+				t.Fatalf("got %+v and %d files, want %q without publication", metadata, len(files), tc.reason)
+			}
+		})
+	}
+}
+
+func TestSummaryRequiresCompleteTranscript(t *testing.T) {
+	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
+	for _, files := range []storage.FileStore{interruptedResult{}, memoryFiles{{2}: []byte(" \n")}} {
+		metadata := &taskMetadata{current: task}
+		service := recordingService(t, meetings.RecordingConfig{
+			Metadata: metadata, Files: files, Queue: startQueue{},
+			LLM: llmFunc(func(context.Context, string) (string, error) {
+				t.Fatal("LLM called without a complete transcript")
+				return "", nil
+			}),
+		})
+		if err := service.HandleTask(context.Background(), task); err != nil {
+			t.Fatal(err)
+		}
+		if metadata.failed != task || metadata.reason != "Не удалось прочитать расшифровку" || metadata.completed.ID != 0 {
+			t.Fatalf("got %+v, want failed task without a summary", metadata)
+		}
+	}
+}
+
+func TestSummaryReleasesTranscriptBeforeCallingLLM(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
+	metadata := &taskMetadata{current: task}
+	text := strings.Repeat("Первая строка.\n", 12000) + "Последняя строка.\n"
+	files := &listFile{Reader: strings.NewReader(text)}
+	service := recordingService(t, meetings.RecordingConfig{
+		Metadata: metadata, Files: files, Queue: startQueue{},
+		LLM: llmFunc(func(callCtx context.Context, got string) (string, error) {
+			if !files.closed || got != text {
+				t.Fatalf("closed=%t, got %d bytes; want closed input and %d bytes", files.closed, len(got), len(text))
+			}
+			cancel()
+			if callCtx.Err() != context.Canceled {
+				t.Fatal("worker cancellation did not reach LLM")
+			}
+			return "поздний ответ", nil
+		}),
+	})
+	if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) || metadata.completed.ID != 0 || metadata.failed.ID != 0 {
+		t.Fatalf("after cancellation: %v, %+v", err, metadata)
+	}
+}
+
 func TestTaskHandlerRecordsFailure(t *testing.T) {
 	const reason = "Исчерпан лимит распознавания речи"
 	for _, tc := range []struct {
@@ -194,9 +303,9 @@ func TestTaskHandlerPersistenceErrors(t *testing.T) {
 			metadata.current = task
 			service := recordingService(t, meetings.RecordingConfig{
 				Files: memoryFiles{{2}: []byte("текст")}, Metadata: metadata, Queue: startQueue{},
-				Summarize: func(context.Context, io.Reader) (string, error) {
+				LLM: llmFunc(func(context.Context, string) (string, error) {
 					return "выжимка", tc.processErr
-				},
+				}),
 			})
 			if err := service.HandleTask(context.Background(), task); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)

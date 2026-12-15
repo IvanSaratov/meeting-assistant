@@ -36,7 +36,11 @@ func (s *RecordingService) readText(ctx context.Context, task storage.OperationR
 	default:
 		return "", fmt.Errorf("unexpected task state %q", task.State)
 	}
-	file, err := s.config.Files.Open(ctx, task.ResultKey)
+	return s.readTextFile(ctx, task.ResultKey)
+}
+
+func (s *RecordingService) readTextFile(ctx context.Context, key storage.FileKey) (string, error) {
+	file, err := s.config.Files.Open(ctx, key)
 	if err != nil {
 		return "", err
 	}

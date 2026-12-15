@@ -154,9 +154,9 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 		Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
 			return "Вторая встреча", nil
 		}),
-		Summarize: func(context.Context, io.Reader) (string, error) {
+		LLM: llmFunc(func(context.Context, string) (string, error) {
 			return "", meetings.TaskError(reason)
-		},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)

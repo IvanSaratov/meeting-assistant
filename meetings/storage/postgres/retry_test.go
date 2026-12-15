@@ -46,7 +46,10 @@ func TestConcurrentRetries(t *testing.T) {
 		}
 		service, err := meetings.NewRecordingService(meetings.RecordingConfig{
 			Metadata: store, Queue: store, Files: NewFileStore(db),
-			Speech: speechFunc(process), Summarize: process,
+			Speech: speechFunc(process),
+			LLM: llmFunc(func(ctx context.Context, text string) (string, error) {
+				return process(ctx, strings.NewReader(text))
+			}),
 		})
 		if err != nil {
 			t.Fatal(err)

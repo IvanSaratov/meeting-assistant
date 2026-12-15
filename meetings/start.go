@@ -77,7 +77,7 @@ func (s *RecordingService) lookupOperation(
 }
 
 func (s *RecordingService) checkInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) error {
-	input, _, err := s.taskInput(record, op)
+	input, err := s.taskInput(record, op)
 	if err != nil {
 		return err
 	}
