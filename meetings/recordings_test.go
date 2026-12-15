@@ -31,12 +31,18 @@ func (files memoryFiles) Put(_ context.Context, key storage.FileKey, src io.Read
 	return nil
 }
 
-func (files memoryFiles) Open(_ context.Context, key storage.FileKey) (io.ReadCloser, error) {
-	body, ok := files[key]
-	if !ok {
-		return nil, storage.ErrFileNotFound
+func (files memoryFiles) Check(_ context.Context, key storage.FileKey) error {
+	if _, ok := files[key]; !ok {
+		return storage.ErrFileNotFound
 	}
-	return io.NopCloser(bytes.NewReader(body)), nil
+	return nil
+}
+
+func (files memoryFiles) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
+	if err := files.Check(ctx, key); err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(files[key])), nil
 }
 
 // Имитирует потерю ответа на регистрацию до или после фиксации встречи.

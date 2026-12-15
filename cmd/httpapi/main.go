@@ -59,8 +59,10 @@ func run(
 }
 
 func newRecordingService(db *sql.DB) (*meetings.RecordingService, error) {
+	store := postgres.NewMetadataStore(db)
 	return meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: postgres.NewMetadataStore(db),
+		Metadata: store,
+		Queue:    store,
 		Files:    postgres.NewFileStore(db),
 	})
 }

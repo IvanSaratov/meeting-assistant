@@ -139,6 +139,27 @@ func TestPutReturnsClientError(t *testing.T) {
 	}
 }
 
+func TestCheckWithoutDownloadingObject(t *testing.T) {
+	key := storage.FileKey{2}
+	client := &stubClient{}
+	store := FileStore{client: client, bucket: "files"}
+	if err := store.Check(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+	in := client.headInput
+	if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() || client.getInput != nil {
+		t.Fatalf("unexpected object requests: head=%+v get=%+v", in, client.getInput)
+	}
+	client.headErr = &smithy.GenericAPIError{Code: "NotFound"}
+	if err := store.Check(context.Background(), key); !errors.Is(err, storage.ErrFileNotFound) {
+		t.Fatalf("missing object: %v", err)
+	}
+	client.headErr = &smithy.GenericAPIError{Code: "AccessDenied"}
+	if err := store.Check(context.Background(), key); !errors.Is(err, client.headErr) {
+		t.Fatalf("access denied: %v", err)
+	}
+}
+
 func TestOpen(t *testing.T) {
 	key := storage.FileKey{2}
 	body := io.NopCloser(strings.NewReader("abc"))

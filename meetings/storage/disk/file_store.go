@@ -103,6 +103,15 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, dige
 	return nil
 }
 
+// Check проверяет, можно ли открыть файл для чтения.
+func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
+	file, err := s.Open(ctx, key)
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
 // Open открывает файл с начала.
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {

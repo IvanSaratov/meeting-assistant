@@ -50,6 +50,20 @@ func TestFileStorePutPublishesChunksAtomically(t *testing.T) {
 	}
 }
 
+func TestFileStoreCheck(t *testing.T) {
+	db, mock := mockDatabase(t)
+	store := NewFileStore(db)
+	key := storage.FileKey{1}
+	for _, exists := range []bool{false, true} {
+		mock.ExpectQuery("SELECT EXISTS").WithArgs(key[:]).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(exists))
+		err := store.Check(context.Background(), key)
+		if exists && err != nil || !exists && !errors.Is(err, storage.ErrFileNotFound) {
+			t.Fatalf("Check with exists=%t returned %v", exists, err)
+		}
+	}
+}
+
 func TestFileStoreOpenStreamsChunks(t *testing.T) {
 	for _, tt := range []struct {
 		name       string

@@ -25,6 +25,8 @@ func (k FileKey) String() string { return hex.EncodeToString(k[:]) }
 type FileStore interface {
 	// Put получает поток с позиции 0, проверенный размер и SHA-256.
 	Put(ctx context.Context, key FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error
+	// Check проверяет наличие файла без чтения содержимого. Если файла нет, возвращает ErrFileNotFound.
+	Check(ctx context.Context, key FileKey) error
 	// Open открывает файл для чтения или возвращает ErrFileNotFound.
 	Open(ctx context.Context, key FileKey) (io.ReadCloser, error)
 }

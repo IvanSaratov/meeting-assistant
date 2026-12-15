@@ -68,25 +68,42 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 	if s == nil || s.db == nil {
 		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
 	}
-	const query = `SELECT m.id, m.created_at,
-			COALESCE(t.state, ''), t.state_changed_at, COALESCE(t.error_message, ''),
-			COALESCE(s.state, ''), s.state_changed_at, COALESCE(s.error_message, '')
+	const query = `SELECT m.id, m.created_at, m.original_key,
+			COALESCE(t.id, 0), COALESCE(t.state, ''), t.state_changed_at, COALESCE(t.error_message, ''), t.result_key,
+			COALESCE(s.id, 0), COALESCE(s.state, ''), s.state_changed_at, COALESCE(s.error_message, ''), s.result_key
 		FROM meetings AS m
 		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id AND t.operation = 'transcribe'
 		LEFT JOIN processing_tasks AS s ON s.meeting_id = m.id AND s.operation = 'summarize'
 		WHERE m.id = $1`
 	var record storage.StatusRecord
+	var original, transcript, summary []byte
 	var transcriptionAt, summaryAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, query, meetingID).Scan(
-		&record.MeetingID, &record.CreatedAt,
-		&record.Transcription.State, &transcriptionAt, &record.Transcription.ErrorMessage,
-		&record.Summary.State, &summaryAt, &record.Summary.ErrorMessage,
+		&record.MeetingID, &record.CreatedAt, &original,
+		&record.Transcription.TaskID, &record.Transcription.State, &transcriptionAt, &record.Transcription.ErrorMessage, &transcript,
+		&record.Summary.TaskID, &record.Summary.State, &summaryAt, &record.Summary.ErrorMessage, &summary,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.StatusRecord{}, storage.ErrMeetingNotFound
 	}
 	if err != nil {
 		return storage.StatusRecord{}, err
+	}
+	record.OriginalKey, err = decodeFileKey(original)
+	if err != nil {
+		return storage.StatusRecord{}, err
+	}
+	if transcript != nil {
+		record.Transcription.ResultKey, err = decodeFileKey(transcript)
+		if err != nil {
+			return storage.StatusRecord{}, err
+		}
+	}
+	if summary != nil {
+		record.Summary.ResultKey, err = decodeFileKey(summary)
+		if err != nil {
+			return storage.StatusRecord{}, err
+		}
 	}
 	record.Transcription.StateChangedAt = transcriptionAt.Time
 	record.Summary.StateChangedAt = summaryAt.Time
@@ -96,7 +113,7 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 func decodeFileKey(raw []byte) (storage.FileKey, error) {
 	var key storage.FileKey
 	if len(raw) != len(key) {
-		return key, errors.New("invalid original recording key length in PostgreSQL")
+		return key, errors.New("invalid file key length in PostgreSQL")
 	}
 	copy(key[:], raw)
 	return key, nil

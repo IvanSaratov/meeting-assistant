@@ -88,6 +88,22 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 	return tx.Commit()
 }
 
+// Check проверяет наличие файла без выборки его частей.
+func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL connection pool is not configured")
+	}
+	const query = `SELECT EXISTS (SELECT 1 FROM recording_originals WHERE original_key = $1)`
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, query, key[:]).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return storage.ErrFileNotFound
+	}
+	return nil
+}
+
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("PostgreSQL connection pool is not configured")

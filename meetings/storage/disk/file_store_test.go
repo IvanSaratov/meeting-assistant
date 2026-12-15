@@ -55,4 +55,25 @@ func TestCanceledFileOperations(t *testing.T) {
 	if _, err := store.Open(ctx, key); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Open: %v", err)
 	}
+	if err := store.Check(ctx, key); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Check: %v", err)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	key := storage.FileKey{1}
+	if err := store.Check(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
+		t.Fatalf("missing file: %v", err)
+	}
+	if err := store.Put(ctx, key, strings.NewReader("a"), 1, sha256.Sum256([]byte("a"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Check(ctx, key); err != nil {
+		t.Fatal(err)
+	}
 }

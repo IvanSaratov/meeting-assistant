@@ -94,6 +94,15 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, size
 	return nil
 }
 
+// Check проверяет наличие объекта без загрузки его содержимого.
+func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
+	_, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key.String()),
+	})
+	return fileError(err)
+}
+
 // Open открывает поток исходных байтов. Вызывающий код закрывает его после чтения.
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
@@ -101,13 +110,17 @@ func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadClose
 		Key:    aws.String(key.String()),
 	})
 	if err != nil {
-		switch errorCode(err) {
-		case "NoSuchKey", "NotFound":
-			return nil, storage.ErrFileNotFound
-		}
-		return nil, err
+		return nil, fileError(err)
 	}
 	return out.Body, nil
+}
+
+func fileError(err error) error {
+	switch errorCode(err) {
+	case "NoSuchKey", "NotFound":
+		return storage.ErrFileNotFound
+	}
+	return err
 }
 
 func errorCode(err error) string {
