@@ -148,14 +148,17 @@ func TestClaimDoesNotReturnUncommittedTask(t *testing.T) {
 	}
 }
 
+func statusRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "created_at", "original_key",
+		"id", "attempt", "state", "state_changed_at", "error_message", "result_key",
+		"id", "attempt", "state", "state_changed_at", "error_message", "result_key"})
+}
+
 func TestStatusReadsBothOperations(t *testing.T) {
 	const meetingID int64 = 42
 	original, transcript, summary := storage.FileKey{1}, storage.FileKey{2}, storage.FileKey{3}
 	created := time.Unix(1000, 0).UTC()
 	first, second := created.Add(time.Minute), created.Add(2*time.Minute)
-	columns := []string{"id", "created_at", "original_key",
-		"id", "attempt", "state", "state_changed_at", "error_message", "result_key",
-		"id", "attempt", "state", "state_changed_at", "error_message", "result_key"}
 	for _, tc := range []struct {
 		name    string
 		rows    *sqlmock.Rows
@@ -164,18 +167,18 @@ func TestStatusReadsBothOperations(t *testing.T) {
 	}{
 		{
 			name: "without tasks",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil),
+			rows: statusRows().AddRow(meetingID, created, original[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original},
 		},
 		{
 			name: "unknown transition time",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:], 73, 0, "failed", nil, "timeout", nil, 0, 0, "", nil, "", nil),
+			rows: statusRows().AddRow(meetingID, created, original[:], 73, 0, "failed", nil, "timeout", nil, 0, 0, "", nil, "", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
 				Transcription: storage.OperationRecord{TaskID: 73, State: "failed", ErrorMessage: "timeout"}},
 		},
 		{
 			name: "summary failed",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:],
+			rows: statusRows().AddRow(meetingID, created, original[:],
 				73, 1, "transcribed", first, "", transcript[:], 74, 2, "failed", second, "timeout", nil),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
 				Transcription: storage.OperationRecord{TaskID: 73, Attempt: 1, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
@@ -183,13 +186,13 @@ func TestStatusReadsBothOperations(t *testing.T) {
 		},
 		{
 			name: "both ready",
-			rows: sqlmock.NewRows(columns).AddRow(meetingID, created, original[:],
+			rows: statusRows().AddRow(meetingID, created, original[:],
 				73, 1, "transcribed", first, "", transcript[:], 74, 3, "summarized", second, "", summary[:]),
 			want: storage.StatusRecord{MeetingID: meetingID, CreatedAt: created, OriginalKey: original,
 				Transcription: storage.OperationRecord{TaskID: 73, Attempt: 1, State: "transcribed", StateChangedAt: first, ResultKey: transcript},
 				Summary:       storage.OperationRecord{TaskID: 74, Attempt: 3, State: "summarized", StateChangedAt: second, ResultKey: summary}},
 		},
-		{name: "missing meeting", rows: sqlmock.NewRows(columns), wantErr: storage.ErrMeetingNotFound},
+		{name: "missing meeting", rows: statusRows(), wantErr: storage.ErrMeetingNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := mockDatabase(t)
@@ -199,5 +202,32 @@ func TestStatusReadsBothOperations(t *testing.T) {
 				t.Fatalf("Status returned %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestListReadsMeetingStatuses(t *testing.T) {
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	created := time.Unix(1000, 0).UTC()
+	first, second, result := storage.FileKey{1}, storage.FileKey{2}, storage.FileKey{3}
+	rows := statusRows().
+		AddRow(42, created, second[:], 73, 1, "transcribed", created, "", result[:], 0, 0, "", nil, "", nil).
+		AddRow(41, created, first[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil)
+	const order = `ORDER BY m\.created_at DESC, m\.id DESC$`
+	mock.ExpectQuery(order).WillReturnRows(rows).RowsWillBeClosed()
+	got, err := store.List(context.Background())
+	if err != nil || len(got) != 2 || got[0].MeetingID != 42 || got[0].Transcription.ResultKey != result ||
+		got[1] != (storage.StatusRecord{MeetingID: 41, CreatedAt: created, OriginalKey: first}) {
+		t.Fatalf("List returned %+v, %v", got, err)
+	}
+
+	readErr := errors.New("connection lost")
+	rows = statusRows().
+		AddRow(42, created, second[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil).
+		AddRow(41, created, first[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil).
+		RowError(1, readErr)
+	mock.ExpectQuery(order).WillReturnRows(rows).RowsWillBeClosed()
+	if got, err := store.List(context.Background()); !errors.Is(err, readErr) || len(got) != 0 {
+		t.Fatalf("interrupted query: got %+v, %v; want no partial list and %v", got, err, readErr)
 	}
 }

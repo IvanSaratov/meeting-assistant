@@ -46,6 +46,8 @@ type MetadataStore interface {
 	FileKey(ctx context.Context, meetingID int64) (FileKey, error)
 	// Status читает статус встречи по её ID.
 	Status(ctx context.Context, meetingID int64) (StatusRecord, error)
+	// List возвращает все встречи по убыванию даты создания и ID.
+	List(ctx context.Context) ([]StatusRecord, error)
 	// CompleteTask привязывает сохранённый результат и завершает текущую попытку.
 	CompleteTask(ctx context.Context, task worker.Task, key FileKey) error
 	// FailTask записывает ошибку только для текущей попытки.

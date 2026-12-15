@@ -63,24 +63,53 @@ func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.F
 	return decodeFileKey(raw)
 }
 
-// Status читает встречу и обе операции в одном запросе.
-func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.StatusRecord, error) {
-	if s == nil || s.db == nil {
-		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
-	}
-	const query = `SELECT m.id, m.created_at, m.original_key,
+const selectStatus = `SELECT m.id, m.created_at, m.original_key,
 			COALESCE(t.id, 0), COALESCE(t.attempt, 0), COALESCE(t.state, ''),
 			t.state_changed_at, COALESCE(t.error_message, ''), t.result_key,
 			COALESCE(s.id, 0), COALESCE(s.attempt, 0), COALESCE(s.state, ''),
 			s.state_changed_at, COALESCE(s.error_message, ''), s.result_key
 		FROM meetings AS m
 		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id AND t.operation = 'transcribe'
-		LEFT JOIN processing_tasks AS s ON s.meeting_id = m.id AND s.operation = 'summarize'
-		WHERE m.id = $1`
+		LEFT JOIN processing_tasks AS s ON s.meeting_id = m.id AND s.operation = 'summarize'`
+
+// Status читает встречу и обе операции в одном запросе.
+func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.StatusRecord, error) {
+	if s == nil || s.db == nil {
+		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
+	}
+	row := s.db.QueryRowContext(ctx, selectStatus+" WHERE m.id = $1", meetingID)
+	return scanStatus(row)
+}
+
+// List читает встречи вместе с их задачами, начиная с последних загрузок.
+func (s *MetadataStore) List(ctx context.Context) ([]storage.StatusRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("PostgreSQL connection pool is not configured")
+	}
+	rows, err := s.db.QueryContext(ctx, selectStatus+" ORDER BY m.created_at DESC, m.id DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []storage.StatusRecord
+	for rows.Next() {
+		record, err := scanStatus(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+func scanStatus(row interface{ Scan(...any) error }) (storage.StatusRecord, error) {
 	var record storage.StatusRecord
 	var original, transcript, summary []byte
 	var transcriptionAt, summaryAt sql.NullTime
-	err := s.db.QueryRowContext(ctx, query, meetingID).Scan(
+	err := row.Scan(
 		&record.MeetingID, &record.CreatedAt, &original,
 		&record.Transcription.TaskID, &record.Transcription.Attempt, &record.Transcription.State,
 		&transcriptionAt, &record.Transcription.ErrorMessage, &transcript,
