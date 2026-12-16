@@ -68,12 +68,13 @@ func TestSummarize(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Model != "GigaChat-2-Max" || len(body.Messages) != 2 ||
+			if body.Model != "GigaChat-3-Ultra" || len(body.Messages) != 2 ||
 				body.Temperature == nil || *body.Temperature != 0 ||
 				body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, "договорённост") ||
 				!strings.Contains(body.Messages[0].Content, "до 60 слов") ||
 				!strings.Contains(body.Messages[0].Content, "Если договорённостей нет") ||
 				!strings.Contains(body.Messages[0].Content, "одним предложением") ||
+				!strings.Contains(body.Messages[0].Content, "Не добавляй") ||
 				body.Messages[1].Role != "user" || body.Messages[1].Content != text {
 				t.Fatalf("unexpected chat request: %+v", body)
 			}
