@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -24,12 +22,12 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
-	flag.Parse()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, *addr, postgres.Open, net.Listen)
-	stop()
+	get, err := readEnv(".env")
+	if err == nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err = run(ctx, get, postgres.Open, net.Listen)
+		stop()
+	}
 	if err != nil {
 		slog.Error("HTTP server failed", "error", err)
 		os.Exit(1)
@@ -37,34 +35,41 @@ func main() {
 }
 
 func run(
-	ctx context.Context, addr string,
-	openDB func(context.Context, string) (*sql.DB, error),
+	ctx context.Context, get func(string) string,
+	openDB func(context.Context, postgres.Config) (*sql.DB, error),
 	listen func(string, string) (net.Listener, error),
 ) error {
-	db, err := openDB(ctx, os.Getenv("DATABASE_URL"))
+	cfg, err := loadConfig(get)
+	if err != nil {
+		return err
+	}
+	db, err := openDB(ctx, cfg.database)
 	if err != nil {
 		return fmt.Errorf("open PostgreSQL using DATABASE_URL: %w", err)
 	}
 	defer db.Close()
-	recordings, err := newRecordingService(db)
+	recordings, err := newRecordingService(db, cfg.recordings, get)
 	if err != nil {
 		return err
 	}
-	listener, err := listen("tcp", addr)
+	listener, err := listen("tcp", cfg.http.addr)
 	if err != nil {
-		return err
+		return errors.New("cannot listen on HTTP_ADDR")
 	}
 	slog.Info("HTTP server listening", "addr", listener.Addr().String())
-	return serve(ctx, listener, handlers{recordings: recordings})
+	return serve(ctx, listener, handlers{recordings: recordings}, cfg.http)
 }
 
-func newRecordingService(db *sql.DB) (*meetings.RecordingService, error) {
+func newRecordingService(db *sql.DB, cfg meetings.RecordingConfig, get func(string) string) (*meetings.RecordingService, error) {
+	files, err := newFileStore(db, get)
+	if err != nil {
+		return nil, err
+	}
 	store := postgres.NewMetadataStore(db)
-	return meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store,
-		Queue:    store,
-		Files:    postgres.NewFileStore(db),
-	})
+	cfg.Metadata = store
+	cfg.Queue = store
+	cfg.Files = files
+	return meetings.NewRecordingService(cfg)
 }
 
 type handlers struct {
@@ -140,14 +145,14 @@ func (h handlers) routes() http.Handler {
 	return mux
 }
 
-func serve(ctx context.Context, listener net.Listener, h handlers) error {
+func serve(ctx context.Context, listener net.Listener, h handlers, cfg httpConfig) error {
 	if ctx.Err() != nil {
 		return listener.Close()
 	}
 
 	server := &http.Server{
 		Handler:           h.routes(),
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: cfg.headerTimeout,
 	}
 
 	serveErr := make(chan error, 1)
@@ -157,8 +162,8 @@ func serve(ctx context.Context, listener net.Listener, h handlers) error {
 	case err := <-serveErr:
 		return err
 	case <-ctx.Done():
-		// Исходный контекст уже отменён. Даём активным запросам до пяти секунд.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Контекст процесса уже отменён. Даём активным запросам время завершиться.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		defer cancel()
 		shutdownErr := server.Shutdown(shutdownCtx)
 		// Ждём закрытия слушателя, даже если отмена пришла при запуске.

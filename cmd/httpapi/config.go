@@ -1,0 +1,157 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/joho/godotenv"
+
+	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm/gigachat"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech/gigaam"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech/whispercpp"
+	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+)
+
+type config struct {
+	http       httpConfig
+	database   postgres.Config
+	recordings meetings.RecordingConfig
+}
+
+type httpConfig struct {
+	addr            string
+	headerTimeout   time.Duration
+	shutdownTimeout time.Duration
+}
+
+func readEnv(path string) (func(string) string, error) {
+	// Не экспортируем секреты из файла в окружение дочерних процессов.
+	file, err := godotenv.Read(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("cannot read or parse .env")
+	}
+	return func(name string) string {
+		if value, ok := os.LookupEnv(name); ok {
+			return value
+		}
+		return file[name]
+	}, nil
+}
+
+func loadConfig(get func(string) string) (config, error) {
+	var cfg config
+	cfg.database.DSN = get("DATABASE_URL")
+	if strings.TrimSpace(cfg.database.DSN) == "" {
+		return config{}, errors.New("DATABASE_URL is required")
+	}
+	cfg.database.Password = get("PGPASSWORD")
+	if value := get("DATABASE_MAX_OPEN_CONNS"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return config{}, errors.New("DATABASE_MAX_OPEN_CONNS must be a positive integer")
+		}
+		cfg.database.MaxOpenConns = n
+	}
+	cfg.http = httpConfig{addr: get("HTTP_ADDR"), headerTimeout: 5 * time.Second, shutdownTimeout: 5 * time.Second}
+	if cfg.http.addr == "" {
+		cfg.http.addr = "127.0.0.1:8080"
+	}
+	cfg.recordings.TempDir = get("RECORDING_TEMP_DIR")
+	if dir := cfg.recordings.TempDir; dir != "" {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return config{}, errors.New("RECORDING_TEMP_DIR must be an existing directory")
+		}
+	}
+	if value := get("RECORDING_MAX_BYTES"); value != "" {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n <= 0 {
+			return config{}, errors.New("RECORDING_MAX_BYTES must be a positive integer")
+		}
+		cfg.recordings.MaxBytes = n
+	}
+	for _, setting := range []struct {
+		name string
+		dst  *time.Duration
+	}{
+		{"HTTP_READ_HEADER_TIMEOUT", &cfg.http.headerTimeout},
+		{"HTTP_SHUTDOWN_TIMEOUT", &cfg.http.shutdownTimeout},
+		{"DATABASE_CONNECT_TIMEOUT", &cfg.database.ConnectTimeout},
+		{"SPEECH_TIMEOUT", &cfg.recordings.SpeechTimeout},
+		{"LLM_TIMEOUT", &cfg.recordings.LLMTimeout},
+	} {
+		if value := get(setting.name); value != "" {
+			d, err := time.ParseDuration(value)
+			if err != nil || d <= 0 {
+				return config{}, fmt.Errorf("%s must be a positive duration", setting.name)
+			}
+			*setting.dst = d
+		}
+	}
+	var err error
+	cfg.recordings.Speech, err = newSpeechClient(get)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.recordings.LLM, err = newLLMClient(get)
+	if err != nil {
+		return config{}, err
+	}
+	return cfg, nil
+}
+
+func newSpeechClient(get func(string) string) (speech.Client, error) {
+	switch strings.TrimSpace(get("SPEECH_PROVIDER")) {
+	case "", "off":
+		return nil, nil
+	case "test":
+		return speech.TestClient{}, nil
+	case "whispercpp":
+		client := whispercpp.Client{Binary: get("WHISPER_BINARY"), Model: get("WHISPER_MODEL")}
+		if strings.TrimSpace(client.Binary) == "" || strings.TrimSpace(client.Model) == "" {
+			return nil, errors.New("WHISPER_BINARY and WHISPER_MODEL are required for whisper.cpp")
+		}
+		return client, nil
+	case "gigaam":
+		if strings.TrimSpace(get("GIGAAM_BINARY")) == "" {
+			return nil, errors.New("GIGAAM_BINARY is required for GigaAM")
+		}
+		return gigaam.Client{Binary: get("GIGAAM_BINARY")}, nil
+	default:
+		return nil, errors.New("SPEECH_PROVIDER must be off, test, whispercpp or gigaam")
+	}
+}
+
+func newLLMClient(get func(string) string) (llm.Client, error) {
+	switch strings.TrimSpace(get("LLM_PROVIDER")) {
+	case "", "off":
+		return nil, nil
+	case "test":
+		return llm.TestClient{}, nil
+	case "gigachat":
+		cfg := gigachat.Config{
+			AuthorizationKey: get("GIGACHAT_AUTHORIZATION_KEY"),
+			Model:            get("GIGACHAT_MODEL"),
+		}
+		if pem := get("GIGACHAT_ROOT_CA_PEM"); pem != "" {
+			cfg.RootCAPEM = []byte(strings.ReplaceAll(pem, `\n`, "\n"))
+		}
+		client, err := gigachat.NewClient(cfg)
+		if errors.Is(err, llm.ErrAccessDenied) {
+			return nil, errors.New("invalid or missing GIGACHAT_AUTHORIZATION_KEY")
+		}
+		if err != nil {
+			return nil, errors.New("invalid GIGACHAT_ROOT_CA_PEM")
+		}
+		return client, nil
+	default:
+		return nil, errors.New("LLM_PROVIDER must be off, test or gigachat")
+	}
+}

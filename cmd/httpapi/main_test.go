@@ -29,23 +29,21 @@ func (s recordingStub) AcceptRecording(ctx context.Context, key string, src io.R
 }
 
 func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
-	t.Setenv("DATABASE_URL", "")
-	err := run(context.Background(), "invalid address", postgres.Open, net.Listen)
-	var addrErr *net.OpError
-	if err == nil || errors.As(err, &addrErr) || !strings.Contains(err.Error(), "DATABASE_URL") {
+	err := run(context.Background(), func(string) string { return "" }, postgres.Open, net.Listen)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("expected database configuration error before listen, got %v", err)
 	}
 }
 
 func TestRunServesHealthUntilCanceled(t *testing.T) {
-	t.Setenv("DATABASE_URL", "host=test dbname=meetings")
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_BYTES": "3"}
 	open := testPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	started := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, "127.0.0.1:0", open, func(network, addr string) (net.Listener, error) {
+		done <- run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
 			l, err := net.Listen(network, addr)
 			if err == nil {
 				started <- l.Addr().String()
@@ -71,6 +69,19 @@ func TestRunServesHealthUntilCanceled(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
 		t.Fatalf("GET /health: status=%d body=%q err=%v", resp.StatusCode, body, err)
 	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/meetings", strings.NewReader("four"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Idempotency-Key", "oversize")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("configured recording limit ignored, status=%d", resp.StatusCode)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -78,16 +89,15 @@ func TestRunServesHealthUntilCanceled(t *testing.T) {
 }
 
 func TestRunClosesPoolOnListenFailure(t *testing.T) {
-	t.Setenv("DATABASE_URL", "host=test dbname=meetings")
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "private"}
 	open := testPool(t)
-	err := run(context.Background(), "invalid address", open, net.Listen)
-	var addrErr *net.OpError
-	if !errors.As(err, &addrErr) {
+	err := run(context.Background(), func(name string) string { return env[name] }, open, net.Listen)
+	if err == nil || !strings.Contains(err.Error(), "HTTP_ADDR") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("expected listen error, got %v", err)
 	}
 }
 
-func testPool(t *testing.T) func(context.Context, string) (*sql.DB, error) {
+func testPool(t *testing.T) func(context.Context, postgres.Config) (*sql.DB, error) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -100,8 +110,8 @@ func testPool(t *testing.T) func(context.Context, string) (*sql.DB, error) {
 		}
 		db.Close()
 	})
-	return func(_ context.Context, dsn string) (*sql.DB, error) {
-		if dsn != "host=test dbname=meetings" {
+	return func(_ context.Context, cfg postgres.Config) (*sql.DB, error) {
+		if cfg.DSN != "host=test dbname=meetings" {
 			return nil, errors.New("unexpected DSN")
 		}
 		return db, nil

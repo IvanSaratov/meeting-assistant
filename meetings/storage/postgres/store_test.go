@@ -371,7 +371,7 @@ func testDB(t *testing.T) *sql.DB {
 	params := u.Query()
 	params.Set("search_path", schema)
 	u.RawQuery = params.Encode()
-	db, err := Open(context.Background(), u.String())
+	db, err := Open(context.Background(), Config{DSN: u.String()})
 	if err != nil {
 		t.Fatal(err)
 	}

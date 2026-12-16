@@ -27,15 +27,42 @@ func (c *stubConn) Close() error {
 	return nil
 }
 
-func TestOpenRejectsInvalidDSN(t *testing.T) {
+func TestOpenRejectsInvalidConfig(t *testing.T) {
 	const secret = "test-password"
-	for _, dsn := range []string{"", "postgres://user:" + secret + "@localhost:badport/example"} {
-		db, err := Open(context.Background(), dsn)
+	for _, cfg := range []Config{
+		{},
+		{DSN: "postgres://user:" + secret + "@localhost:badport/example"},
+		{DSN: "host=test", MaxOpenConns: -1},
+		{DSN: "host=test", ConnectTimeout: -time.Second},
+	} {
+		db, err := Open(context.Background(), cfg)
 		if db != nil || err == nil {
 			t.Fatal("expected a configuration error")
 		}
 		if strings.Contains(err.Error(), secret) {
 			t.Fatal("error message contains the password")
+		}
+	}
+}
+
+func TestDriverConfig(t *testing.T) {
+	t.Setenv("PGPASSWORD", "")
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	for _, tc := range []struct {
+		cfg      Config
+		password string
+		timeout  time.Duration
+	}{
+		{Config{DSN: "host=test", Password: "fallback"}, "fallback", 5 * time.Second},
+		{Config{DSN: "host=test password=explicit connect_timeout=3", Password: "fallback", ConnectTimeout: 8 * time.Second}, "explicit", 3 * time.Second},
+		{Config{DSN: "host=test connect_timeout=30", ConnectTimeout: 8 * time.Second}, "", 8 * time.Second},
+	} {
+		got, err := tc.cfg.driverConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Password != tc.password || got.ConnectTimeout != tc.timeout {
+			t.Error("unexpected PostgreSQL password or timeout")
 		}
 	}
 }
@@ -47,15 +74,34 @@ func TestOpenPoolReturnsReadyConnection(t *testing.T) {
 			return nil, errors.New("expected a connection deadline")
 		}
 		return conn, nil
-	}))
+	}), time.Second, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := db.Stats().Idle; got != 1 {
 		t.Errorf("got %d idle connections, want 1", got)
 	}
+	if got := db.Stats().MaxOpenConnections; got != 10 {
+		t.Errorf("default connection limit = %d, want 10", got)
+	}
 	if err := db.Close(); err != nil || !conn.closed {
 		t.Errorf("after Close: connection closed = %v, error = %v", conn.closed, err)
+	}
+}
+
+func TestOpenPoolLimits(t *testing.T) {
+	db, err := openPool(context.Background(), connectorFunc(func(ctx context.Context) (driver.Conn, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
+			t.Error("connection deadline exceeds the configured timeout")
+		}
+		return &stubConn{}, nil
+	}), time.Second, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := db.Stats().MaxOpenConnections; got != 3 {
+		t.Errorf("connection limit = %d, want 3", got)
 	}
 }
 
@@ -72,7 +118,7 @@ func TestOpenPoolHidesDriverErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := openPool(context.Background(), connectorFunc(func(context.Context) (driver.Conn, error) {
 				return nil, tc.failure
-			}))
+			}), time.Second, 0)
 			if db != nil || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
 				t.Fatal("expected a connection error that omits the password")
 			}
@@ -83,7 +129,7 @@ func TestOpenPoolHidesDriverErrors(t *testing.T) {
 func TestOpenPoolConvertsNetworkTimeout(t *testing.T) {
 	db, err := openPool(context.Background(), connectorFunc(func(context.Context) (driver.Conn, error) {
 		return nil, &net.DNSError{IsTimeout: true}
-	}))
+	}), time.Second, 0)
 	if db != nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
@@ -101,7 +147,7 @@ func TestOpenPoolStopsWaitingOnDeadline(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		db, err := openPool(ctx, connector)
+		db, err := openPool(ctx, connector, time.Second, 0)
 		if db != nil {
 			db.Close()
 		}

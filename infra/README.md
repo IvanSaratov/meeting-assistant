@@ -14,6 +14,10 @@ Compose запускает PostgreSQL, применяет SQL из `../migration
 
 Внутри Compose HTTP-сервер подключается к базе по адресу из `DATABASE_URL`. Goose и сервер получают пароль через `PGPASSWORD`.
 
+Чтобы передать настройки из корневого [`.env`](../.env.example), выполните из `infra/` команду `docker compose --env-file ../.env up --build --wait`. Переменные окружения имеют приоритет. Для связи внутри сети Compose задаёт свои `HTTP_ADDR`, `DATABASE_URL` и `PGPASSWORD`. За порт на хосте отвечает `HTTP_PORT`, за пароль базы — `POSTGRES_PASSWORD`.
+
+В режиме `FILE_STORE=disk` Compose задаёт `FILE_STORE_DIR=/var/lib/meetings` и сохраняет файлы в томе `meeting-files`. Остальные пути должны работать внутри контейнера. В образе нет локальных движков распознавания с Mac. Для проверки без них используйте `SPEECH_PROVIDER=test` и `LLM_PROVIDER=test`.
+
 ## Остановка
 
 ```sh
