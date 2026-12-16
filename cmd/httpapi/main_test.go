@@ -35,27 +35,38 @@ func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
 	}
 }
 
-func TestRunServesHealthUntilCanceled(t *testing.T) {
+type workerFunc func(context.Context) error
+
+func (f workerFunc) Run(ctx context.Context) error { return f(ctx) }
+
+func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_BYTES": "3"}
-	open, mock := testPool(t)
-	mock.ExpectExec("UPDATE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectClose()
+	get := func(name string) string { return env[name] }
+	cfg, err := loadConfig(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := newApplication(nil, cfg, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	app.worker = workerFunc(func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	listener, err := net.Listen("tcp", cfg.http.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	started := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
-			l, err := net.Listen(network, addr)
-			if err == nil {
-				started <- l.Addr().String()
-			}
-			return l, err
-		})
-	}()
-	var addr string
+	go func() { done <- app.serve(ctx, listener, cfg.http) }()
 	select {
-	case addr = <-started:
+	case <-started:
 	case err := <-done:
 		t.Fatalf("startup failed: %v", err)
 	case <-ctx.Done():
@@ -87,6 +98,31 @@ func TestRunServesHealthUntilCanceled(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.Close()
+	stopped := make(chan struct{})
+	app := application{worker: workerFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		close(stopped)
+		return ctx.Err()
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = app.serve(ctx, listener, httpConfig{})
+	if !errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+		t.Fatalf("expected immediate HTTP failure, got %v (context: %v)", err, ctx.Err())
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("server returned before the worker stopped")
 	}
 }
 
@@ -134,6 +170,21 @@ func TestRunStopsOnRecoveryFailure(t *testing.T) {
 	}
 	if listener == nil || !errors.Is(listener.Close(), net.ErrClosed) {
 		t.Fatal("expected listener to be closed on recovery failure")
+	}
+}
+
+func TestRunStartsWorkerAfterRecovery(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
+	open, mock := testPool(t)
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 1))
+	// Первый запрос воркера к очереди завершается ошибкой.
+	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
+	mock.ExpectClose()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, func(name string) string { return env[name] }, open, net.Listen)
+	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "worker") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected immediate safe worker error, got %v (context: %v)", err, ctx.Err())
 	}
 }
 

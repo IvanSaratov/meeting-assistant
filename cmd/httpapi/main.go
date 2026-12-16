@@ -19,6 +19,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
@@ -66,13 +67,13 @@ func run(
 		return errors.New("cannot recover interrupted tasks")
 	}
 	slog.Info("HTTP server listening", "addr", listener.Addr().String())
-	return serve(ctx, listener, handlers{recordings: app.recordings}, cfg.http)
+	return app.serve(ctx, listener, cfg.http)
 }
 
 type application struct {
 	recordings *meetings.RecordingService
 	queue      *postgres.MetadataStore
-	worker     *local.Worker
+	worker     worker.Worker
 }
 
 func newApplication(db *sql.DB, cfg config, get func(string) string) (*application, error) {
@@ -168,7 +169,25 @@ func (h handlers) routes() http.Handler {
 	return mux
 }
 
-func serve(ctx context.Context, listener net.Listener, h handlers, cfg httpConfig) error {
+func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {
+	// При сбое любой части останавливаем обе до закрытия пула БД.
+	ctx, stop := context.WithCancel(ctx)
+	workerDone := make(chan error, 1)
+	go func() {
+		var workerErr error
+		if err := app.worker.Run(ctx); err != nil && !errors.Is(err, ctx.Err()) {
+			workerErr = errors.New("background worker failed")
+		}
+		stop()
+		workerDone <- workerErr
+	}()
+
+	httpErr := serveHTTP(ctx, listener, handlers{recordings: app.recordings}, cfg)
+	stop()
+	return errors.Join(httpErr, <-workerDone)
+}
+
+func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpConfig) error {
 	if ctx.Err() != nil {
 		return listener.Close()
 	}
