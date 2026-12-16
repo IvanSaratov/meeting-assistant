@@ -17,7 +17,7 @@ var _ worker.TaskQueue = (*MetadataStore)(nil)
 // Вызывайте только при остановленном пуле, когда других экземпляров сервиса нет.
 func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	if s == nil || s.db == nil {
-		return errors.New("PostgreSQL connection pool is not configured")
+		return errNoDatabase
 	}
 	const query = `UPDATE processing_tasks
 		SET state = 'failed', error_message = $1
@@ -49,7 +49,7 @@ func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 // Enqueue ставит операцию в очередь для существующей встречи.
 func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation worker.Operation) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, errors.New("PostgreSQL connection pool is not configured")
+		return 0, errNoDatabase
 	}
 	if operation != worker.OperationTranscribe && operation != worker.OperationSummarize {
 		return 0, worker.ErrInvalidOperation
@@ -94,7 +94,7 @@ func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation 
 // Retry возвращает задачу в очередь, если номер неудачной попытки совпал с task.Attempt.
 func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
 	if s == nil || s.db == nil {
-		return errors.New("PostgreSQL connection pool is not configured")
+		return errNoDatabase
 	}
 	const query = `UPDATE processing_tasks
 		SET state = 'created', error_message = NULL
@@ -107,7 +107,7 @@ func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
 // Claim пропускает заблокированные задачи и выдаёт самую старую из доступных.
 func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	if s == nil || s.db == nil {
-		return worker.Task{}, false, errors.New("PostgreSQL connection pool is not configured")
+		return worker.Task{}, false, errNoDatabase
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -165,7 +165,7 @@ func (s *MetadataStore) FailTask(ctx context.Context, task worker.Task, reason s
 
 func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, key []byte, reason string) error {
 	if s == nil || s.db == nil {
-		return errors.New("PostgreSQL connection pool is not configured")
+		return errNoDatabase
 	}
 	if task.Attempt < 1 {
 		return worker.ErrTaskNotActive

@@ -21,7 +21,7 @@ func NewFileStore(db *sql.DB) *FileStore { return &FileStore{db: db} }
 
 func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [32]byte) error {
 	if s == nil || s.db == nil {
-		return errors.New("PostgreSQL connection pool is not configured")
+		return errNoDatabase
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -91,7 +91,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 // Check проверяет наличие файла без выборки его частей.
 func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
 	if s == nil || s.db == nil {
-		return errors.New("PostgreSQL connection pool is not configured")
+		return errNoDatabase
 	}
 	const query = `SELECT EXISTS (SELECT 1 FROM recording_originals WHERE original_key = $1)`
 	var exists bool
@@ -106,7 +106,7 @@ func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
 
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("PostgreSQL connection pool is not configured")
+		return nil, errNoDatabase
 	}
 	const query = `SELECT c.payload FROM recording_originals o
 		LEFT JOIN recording_original_chunks c ON c.original_key = o.original_key

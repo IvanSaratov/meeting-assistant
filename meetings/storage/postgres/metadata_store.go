@@ -19,7 +19,7 @@ func NewMetadataStore(db *sql.DB) *MetadataStore { return &MetadataStore{db: db}
 // Register создаёт встречу или возвращает её ID при повторной доставке.
 func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistration) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, errors.New("PostgreSQL connection pool is not configured")
+		return 0, errNoDatabase
 	}
 
 	const insert = `INSERT INTO meetings (original_key, sha256, size_bytes)
@@ -52,7 +52,7 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.FileKey, error) {
 	var key storage.FileKey
 	if s == nil || s.db == nil {
-		return key, errors.New("PostgreSQL connection pool is not configured")
+		return key, errNoDatabase
 	}
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, `SELECT original_key FROM meetings WHERE id = $1`, meetingID).Scan(&raw)
@@ -77,7 +77,7 @@ const selectStatus = `SELECT m.id, m.created_at, m.original_key,
 // Status читает встречу и обе операции в одном запросе.
 func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.StatusRecord, error) {
 	if s == nil || s.db == nil {
-		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
+		return storage.StatusRecord{}, errNoDatabase
 	}
 	row := s.db.QueryRowContext(ctx, selectStatus+" WHERE m.id = $1", meetingID)
 	record, err := scanStatus(row)
@@ -87,7 +87,7 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 // List читает встречи вместе с их задачами, начиная с последних загрузок.
 func (s *MetadataStore) List(ctx context.Context) ([]storage.StatusRecord, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("PostgreSQL connection pool is not configured")
+		return nil, errNoDatabase
 	}
 	rows, err := s.db.QueryContext(ctx, selectStatus+" ORDER BY m.created_at DESC, m.id DESC")
 	if err != nil {

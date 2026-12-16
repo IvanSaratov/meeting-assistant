@@ -13,6 +13,8 @@ import (
 	"github.com/lib/pq"
 )
 
+var errNoDatabase = errors.New("PostgreSQL connection pool is not configured")
+
 // Config задаёт подключение к PostgreSQL. По умолчанию пул открывает до 10
 // соединений и ждёт подключения не дольше 5 секунд.
 type Config struct {
