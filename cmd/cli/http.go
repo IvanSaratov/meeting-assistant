@@ -23,10 +23,10 @@ func (c *client) request(ctx context.Context, method, path string) (*response, e
 	if err != nil {
 		return nil, usage("Проверьте адрес сервера.")
 	}
-	return c.send(req)
+	return c.send(req, serverError)
 }
 
-func (c *client) send(req *http.Request) (*response, error) {
+func (c *client) send(req *http.Request, onError func(*http.Response) *cliError) (*response, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, requestError(err)
@@ -34,17 +34,7 @@ func (c *client) send(req *http.Request) (*response, error) {
 	defer resp.Body.Close()
 	accepted := resp.StatusCode == http.StatusAccepted && req.Method == http.MethodPost && req.Body == nil
 	if resp.StatusCode != http.StatusOK && !accepted {
-		if req.Header.Get("Idempotency-Key") != "" {
-			switch resp.StatusCode {
-			case http.StatusConflict:
-				return nil, &cliError{Code: "key_conflict", Message: "С этим ключом уже загружена другая запись."}
-			case http.StatusRequestEntityTooLarge:
-				return nil, &cliError{Code: "file_too_large", Message: "Размер записи превышает ограничение сервера."}
-			case http.StatusBadRequest:
-				return nil, &cliError{Code: "invalid_upload", Message: "Проверьте запись и ключ загрузки."}
-			}
-		}
-		return nil, serverError(resp)
+		return nil, onError(resp)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

@@ -52,7 +52,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 		req.ContentLength = info.Size()
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Idempotency-Key", key)
-		resp, err := c.send(req)
+		resp, err := c.send(req, uploadError)
 		if err != nil {
 			var failure *cliError
 			if !errors.As(err, &failure) {
@@ -77,5 +77,18 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 		}
 		_, err = fmt.Fprintf(c.out, "ID встречи: %d\nКлюч загрузки для --key: %s\n", result.ID, key)
 		return err
+	}
+}
+
+func uploadError(resp *http.Response) *cliError {
+	switch resp.StatusCode {
+	case http.StatusConflict:
+		return &cliError{Code: "key_conflict", Message: "С этим ключом уже загружена другая запись."}
+	case http.StatusRequestEntityTooLarge:
+		return &cliError{Code: "file_too_large", Message: "Размер записи превышает ограничение сервера."}
+	case http.StatusBadRequest:
+		return &cliError{Code: "invalid_upload", Message: "Проверьте запись и ключ загрузки."}
+	default:
+		return serverError(resp)
 	}
 }
