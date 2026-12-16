@@ -49,6 +49,42 @@ func TestLoadLostResponse(t *testing.T) {
 	}
 }
 
+func TestUploadRetries(t *testing.T) {
+	isolatedCLI(t)
+	path := recordingFile(t)
+	var calls atomic.Int32
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Idempotency-Key") != "same" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected upload headers")
+		}
+		w.Header().Set("Content-Length", "200")
+		fmt.Fprint(w, "{")
+	})
+	check := func(want int32, flags ...string) {
+		t.Helper()
+		before := calls.Load()
+		args := append(flags, "load", "--key", "same", path)
+		got := execute(t, 1, args...)
+		if n := calls.Load() - before; n != want || strings.Contains(got, "sensitive") {
+			t.Fatalf("%v: %d requests, want %d, got %s", args, n, want, got)
+		}
+	}
+	cfg := `{"upload_retries":0,"gigachat_authorization_key":"sensitive"}`
+	if err := os.WriteFile("options.json", []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEETINGS_CONFIG", "options.json")
+	check(1)
+	if err := os.WriteFile(".env", []byte("MEETINGS_UPLOAD_RETRIES=2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(3)
+	t.Setenv("MEETINGS_UPLOAD_RETRIES", "10")
+	check(11)
+	check(1, "--upload-retries", "0")
+}
+
 func TestLoadErrors(t *testing.T) {
 	isolatedCLI(t)
 	path := recordingFile(t)

@@ -58,7 +58,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 			if !errors.As(err, &failure) {
 				return err
 			}
-			if attempt == 0 && failure.Code == "network" && ctx.Err() == nil {
+			if attempt < c.uploadRetries && failure.Code == "network" && ctx.Err() == nil {
 				continue
 			}
 			failure.Key = key

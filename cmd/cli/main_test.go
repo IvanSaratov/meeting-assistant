@@ -16,7 +16,7 @@ import (
 func isolatedCLI(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	for _, name := range []string{"MEETINGS_URL", "MEETINGS_JSON", "MEETINGS_TIMEOUT", "MEETINGS_CONFIG"} {
+	for _, name := range []string{"MEETINGS_URL", "MEETINGS_JSON", "MEETINGS_TIMEOUT", "MEETINGS_UPLOAD_RETRIES", "MEETINGS_CONFIG"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -102,8 +102,10 @@ func TestFlagsOverrideInvalidEnvironment(t *testing.T) {
 	serveCLI(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
 	t.Setenv("MEETINGS_TIMEOUT", "bad")
 	t.Setenv("MEETINGS_JSON", "bad")
-	if got := execute(t, 0, "list", "--timeout", "3s", "--json"); got != "[]\n" {
-		t.Fatal(got)
+	for _, timeout := range []string{"1h", "5s", "4m"} {
+		if got := execute(t, 0, "list", "--timeout", timeout, "--json"); got != "[]\n" {
+			t.Fatal(got)
+		}
 	}
 	if got := execute(t, 2, "list", "--json"); !json.Valid([]byte(got)) || !strings.Contains(got, "--timeout") {
 		t.Fatal(got)
@@ -144,6 +146,7 @@ func TestCLIUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"missing"}, {"--bad"}, {"list", "extra"}, {"list", "--bad"}, {"list", "--config", "missing.json"},
 		{"--url", "file:///a", "list"}, {"list", "--timeout", "0s"},
+		{"list", "--upload-retries", "-1"}, {"list", "--upload-retries", "11"}, {"list", "--upload-retries", "bad"},
 		{"get"}, {"summary", "3", "4"}, {"get", "-1"}, {"status", "0"}, {"status", "1/foo"}, {"get", "9223372036854775808"},
 		{"transcribe"}, {"summarize", "0"}, {"retry", "31"}, {"retry", "31", "other"}, {"retry", "1", "summarize", "extra"},
 	} {

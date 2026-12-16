@@ -22,10 +22,11 @@ func main() {
 }
 
 type client struct {
-	url  string
-	json bool
-	http http.Client
-	out  io.Writer
+	url           string
+	json          bool
+	uploadRetries int
+	http          http.Client
+	out           io.Writer
 }
 
 type cliError struct {

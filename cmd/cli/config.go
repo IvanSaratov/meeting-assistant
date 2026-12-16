@@ -33,8 +33,9 @@ func (c *client) addSettings(root *cli.Command) {
 	root.Flags = []cli.Flag{
 		&cli.StringFlag{Name: "url", Usage: "Адрес HTTP-сервера", Value: "http://127.0.0.1:8080", Sources: source("MEETINGS_URL"), Destination: &c.url},
 		&cli.StringFlag{Name: "timeout", Usage: "Время ожидания HTTP-ответа", Value: "2m", Sources: source("MEETINGS_TIMEOUT")},
+		&cli.StringFlag{Name: "upload-retries", Usage: "Число повторов загрузки при сетевой ошибке (от 0 до 10)", Value: "1", Sources: source("MEETINGS_UPLOAD_RETRIES")},
 		&cli.BoolFlag{Name: "json", Usage: "Выводить результаты и ошибки в JSON [$MEETINGS_JSON]", Value: jsonDefault, Destination: &c.json},
-		&cli.StringFlag{Name: "config", Usage: "Файл настроек JSON (url, timeout, json)", Sources: source("MEETINGS_CONFIG")},
+		&cli.StringFlag{Name: "config", Usage: "Файл настроек JSON (url, timeout, upload_retries, json)", Sources: source("MEETINGS_CONFIG")},
 	}
 	root.Before = func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 		if fileErr != nil && !errors.Is(fileErr, fs.ErrNotExist) {
@@ -49,9 +50,10 @@ func (c *client) addSettings(root *cli.Command) {
 
 func (c *client) configure(cmd *cli.Command, hasJSON bool) error {
 	var cfg struct {
-		URL     string `json:"url"`
-		Timeout string `json:"timeout"`
-		JSON    bool   `json:"json"`
+		URL           string `json:"url"`
+		Timeout       string `json:"timeout"`
+		UploadRetries *int   `json:"upload_retries"`
+		JSON          bool   `json:"json"`
 	}
 	if path := cmd.String("config"); path != "" {
 		data, err := os.ReadFile(path)
@@ -79,6 +81,14 @@ func (c *client) configure(cmd *cli.Command, hasJSON bool) error {
 	c.http.Timeout, err = time.ParseDuration(timeout)
 	if err != nil || c.http.Timeout <= 0 {
 		return usage("Задайте положительный --timeout, например 30s.")
+	}
+	if !cmd.IsSet("upload-retries") && cfg.UploadRetries != nil {
+		c.uploadRetries = *cfg.UploadRetries
+	} else {
+		c.uploadRetries, err = strconv.Atoi(cmd.String("upload-retries"))
+	}
+	if err != nil || c.uploadRetries < 0 || c.uploadRetries > 10 {
+		return usage("Укажите целое число от 0 до 10 для --upload-retries.")
 	}
 	c.url = strings.TrimRight(c.url, "/")
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
