@@ -1,37 +1,25 @@
-# Локальный запуск
+# Docker Compose
 
-Все команды выполняются из `infra/`.
+В [Compose](compose.yaml) параметр `SPEECH_PROVIDER` выбирает [Dockerfile.gigaam](Dockerfile.gigaam) или [Dockerfile.whispercpp](Dockerfile.whispercpp). Каждый образ содержит HTTP-сервер с веб-интерфейсом, CLI и один движок распознавания.
 
-```sh
-docker compose up --build --wait
-docker compose ps -a
-curl http://127.0.0.1:8080/health
-```
+## Записи M4A
 
-Compose запускает PostgreSQL, применяет SQL из `../migrations/` через Goose и поднимает HTTP-сервер после успешных миграций. На запрос к `/health` сервер отвечает `ok`.
-
-База доступна на `127.0.0.1:5432`. Имя базы, пользователь и локальный пароль по умолчанию — `meetings`. Порты можно задать через `HTTP_PORT` и `POSTGRES_PORT`, пароль — через `POSTGRES_PASSWORD` при первом запуске с новым томом.
-
-Внутри Compose HTTP-сервер подключается к базе по адресу из `DATABASE_URL`. Goose и сервер получают пароль через `PGPASSWORD`.
-
-Чтобы передать настройки из корневого [`.env`](../.env.example), выполните из `infra/` команду `docker compose --env-file ../.env up --build --wait`. Переменные окружения имеют приоритет. Для связи внутри сети Compose задаёт свои `HTTP_ADDR`, `DATABASE_URL` и `PGPASSWORD`. За порт на хосте отвечает `HTTP_PORT`, за пароль базы — `POSTGRES_PASSWORD`.
-
-В режиме `FILE_STORE=disk` Compose задаёт `FILE_STORE_DIR=/var/lib/meetings` и сохраняет файлы в томе `meeting-files`. Остальные пути должны работать внутри контейнера. В образе нет локальных движков распознавания с Mac. Для [проверки на контрольном файле](../README.md#проверка-без-моделей-и-ключей) используйте `SPEECH_PROVIDER=test` и `LLM_PROVIDER=test`.
-
-Чтобы загрузить настройки из JSON, подключите файл к контейнеру только для чтения. Например, сохраните в `infra/compose.override.yaml` следующие настройки для [примера из корня проекта](../json.example).
-
-```yaml
-services:
-  httpapi:
-    volumes:
-      - ../json.example:/etc/meetings.json:ro
-    command: ["--config", "/etc/meetings.json"]
-```
-
-Вместо `--config` можно передать `HTTP_CONFIG` с путём внутри контейнера. Значения переменных окружения контейнера имеют приоритет над JSON.
-
-## Остановка
+Сервер передаёт запись в GigaAM через стандартный ввод. Если служебные данные M4A находятся в конце файла, FFmpeg может не прочитать такую запись из потока. При наличии FFmpeg на компьютере перенесите эти данные в начало без перекодирования и загрузите новый файл.
 
 ```sh
+ffmpeg -n -i meeting.m4a -c copy -movflags +faststart meeting-ready.m4a
+```
+
+## Удаление движка
+
+Выполните команды в корне проекта. Они остановят сервер и удалят образ Whisper.
+
+```sh
+export COMPOSE_FILE=infra/compose.yaml
 docker compose down
+docker image rm meeting-assistant-server-whispercpp
 ```
+
+Образ GigaAM называется `meeting-assistant-server-gigaam`. В названии образа и томов используется имя проекта Compose. Если вы его меняли, подставьте своё имя вместо `meeting-assistant-server`.
+
+Не добавляйте `-v` к `down`. Этот флаг удалит тома с данными. Обычный `down` сохраняет их. При следующем `docker compose up -d` Compose соберёт отсутствующий образ и подключит те же тома. Слои сборки могут остаться в кэше Docker.

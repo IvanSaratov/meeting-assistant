@@ -1,9 +1,0 @@
-.git
-key
-docs
-infra
-**/.env
-**/.env.*
-server.json
-meetings.json
-coverage.out

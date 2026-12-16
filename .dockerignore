@@ -1,0 +1,11 @@
+*
+!go.mod
+!go.sum
+!cmd/
+!meetings/
+**/.env
+**/.env.*
+**/server.json
+**/meetings.json
+**/*_test.go
+**/*.test.mjs

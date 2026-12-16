@@ -1,0 +1,27 @@
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=0
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go build -trimpath -o /out/httpapi ./cmd/httpapi \
+    && go build -trimpath -o /out/meetings ./cmd/cli
+
+FROM alpine:3.23 AS whisper-build
+WORKDIR /src
+RUN apk add --no-cache cmake curl g++ make
+RUN curl -fsSL --retry 3 -o whisper.tar.gz https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.9.6 \
+    && tar -xzf whisper.tar.gz --strip-components=1
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_CURL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+    && cmake --build build --target whisper-cli -j 3
+RUN curl -fsSL --retry 3 -O https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-large-v3-turbo.bin
+
+FROM alpine:3.23 AS httpapi
+RUN apk add --no-cache libstdc++ && mkdir -p /var/lib/meetings && chown 65532:65532 /var/lib/meetings
+COPY --from=build /out/ /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/httpapi"]
+
+FROM httpapi AS whispercpp
+COPY --from=whisper-build /src/build/bin/whisper-cli /src/ggml-large-v3-turbo.bin /opt/whisper/
+CMD ["--whisper-binary=/opt/whisper/whisper-cli", "--whisper-model=/opt/whisper/ggml-large-v3-turbo.bin"]
