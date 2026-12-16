@@ -47,41 +47,28 @@ func TestEnqueueConcurrentRequests(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
 	meetingID := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
-	var queue worker.TaskQueue = store
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	type result struct {
-		id  int64
-		err error
-	}
-	start := make(chan struct{})
-	results := make(chan result, 2)
-	for range 2 {
-		go func() {
-			<-start
-			id, err := queue.Enqueue(ctx, meetingID, worker.OperationTranscribe)
-			results <- result{id, err}
-		}()
-	}
-	close(start)
-	first, second := <-results, <-results
-	if first.err != nil || second.err != nil || first.id <= 0 || first.id != second.id {
-		t.Fatalf("concurrent requests returned (%d, %v) and (%d, %v)", first.id, first.err, second.id, second.err)
+	taskID := concurrentResult(t, func() (int64, error) {
+		return store.Enqueue(ctx, meetingID, worker.OperationTranscribe)
+	})
+	if taskID <= 0 {
+		t.Fatalf("invalid task ID %d", taskID)
 	}
 	var count, matching int
 	err := db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (
 		WHERE id = $1 AND meeting_id = $2 AND operation = 'transcribe' AND state = 'created'
-	) FROM processing_tasks`, first.id, meetingID).Scan(&count, &matching)
+	) FROM processing_tasks`, taskID, meetingID).Scan(&count, &matching)
 	if err != nil || count != 1 || matching != 1 {
-		t.Fatalf("got %d tasks, %d matching task %d, error %v", count, matching, first.id, err)
+		t.Fatalf("got %d tasks, %d matching task %d, error %v", count, matching, taskID, err)
 	}
-	task, ok, err := queue.Claim(ctx)
-	want := worker.Task{ID: first.id, MeetingID: meetingID, Operation: worker.OperationTranscribe, Attempt: 1}
+	task, ok, err := store.Claim(ctx)
+	want := worker.Task{ID: taskID, MeetingID: meetingID, Operation: worker.OperationTranscribe, Attempt: 1}
 	if err != nil || !ok || task != want {
 		t.Fatalf("Claim after Enqueue returned %+v, %t, %v; want %+v", task, ok, err, want)
 	}
-	if _, ok, err := queue.Claim(ctx); err != nil || ok {
+	if _, ok, err := store.Claim(ctx); err != nil || ok {
 		t.Fatalf("second Claim: got %t, %v; want an empty queue", ok, err)
 	}
 }

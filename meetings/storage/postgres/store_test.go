@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,34 +135,42 @@ func TestMeetingStatusWithBothOperations(t *testing.T) {
 	}
 }
 
+func concurrentResult[T comparable](t *testing.T, call func() (T, error)) T {
+	t.Helper()
+	var results [2]T
+	var errs [2]error
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i], errs[i] = call()
+		})
+	}
+	close(start)
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || results[0] != results[1] {
+		t.Fatalf("concurrent calls returned (%v, %v) and (%v, %v)", results[0], errs[0], results[1], errs[1])
+	}
+	return results[0]
+}
+
 func TestConcurrentRecordingUploads(t *testing.T) {
 	db := testDB(t)
 	service := recordingService(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const key, original = "delivery-1", "recording A\x00\xff"
-	type result struct {
-		id  int64
-		err error
-	}
-	start := make(chan struct{})
-	results := make(chan result, 2)
-	for range 2 {
-		go func() {
-			<-start
-			id, err := service.AcceptRecording(ctx, key, strings.NewReader(original))
-			results <- result{id, err}
-		}()
-	}
-	close(start)
-	first, second := <-results, <-results
-	if first.err != nil || second.err != nil || first.id <= 0 || first.id != second.id {
-		t.Fatalf("concurrent uploads returned (%d, %v) and (%d, %v)", first.id, first.err, second.id, second.err)
+	id := concurrentResult(t, func() (int64, error) {
+		return service.AcceptRecording(ctx, key, strings.NewReader(original))
+	})
+	if id <= 0 {
+		t.Fatalf("invalid meeting ID %d", id)
 	}
 	if _, err := service.AcceptRecording(ctx, key, strings.NewReader("recording B\x00\xff")); !errors.Is(err, storage.ErrFileConflict) {
 		t.Fatalf("changed bytes with the same key: got %v, want ErrFileConflict", err)
 	}
-	file, err := service.OpenRecording(ctx, first.id)
+	file, err := service.OpenRecording(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}

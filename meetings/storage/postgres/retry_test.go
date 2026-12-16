@@ -75,25 +75,11 @@ func TestConcurrentRetries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		type response struct {
-			result meetings.StartResult
-			err    error
-		}
-		begin := make(chan struct{})
-		responses := make(chan response, 2)
-		for range 2 {
-			go func() {
-				<-begin
-				got, err := service.Retry(ctx, id, tc.op)
-				responses <- response{got, err}
-			}()
-		}
-		close(begin)
-		for range 2 {
-			r := <-responses
-			if r.err != nil || r.result != start {
-				t.Fatalf("retry returned %+v, %v; want %+v", r.result, r.err, start)
-			}
+		retried := concurrentResult(t, func() (meetings.StartResult, error) {
+			return service.Retry(ctx, id, tc.op)
+		})
+		if retried != start {
+			t.Fatalf("retry returned %+v, want %+v", retried, start)
 		}
 		if err := handle(); err != nil {
 			t.Fatal(err)
