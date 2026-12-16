@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,15 +34,7 @@ func TestUploadStreamsRecording(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	handlers{recordings: service}.routes().ServeHTTP(w, req)
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("status = %d, Content-Type = %q", w.Code, w.Header().Get("Content-Type"))
-	}
-	var response struct {
-		MeetingID int64 `json:"meeting_id"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.MeetingID != 42 {
-		t.Fatalf("unexpected upload response %q, error %v", w.Body.String(), err)
-	}
+	checkJSON(t, w, http.StatusOK, `{"meeting_id":42}`)
 }
 
 func TestUploadRequiresOneDeliveryKey(t *testing.T) {
@@ -62,26 +53,23 @@ func TestUploadRequiresOneDeliveryKey(t *testing.T) {
 
 func TestUploadHandlesErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
 		err    error
 		status int
 	}{
-		{"empty", meetings.ErrRecordingEmpty, http.StatusBadRequest},
-		{"too large", meetings.ErrRecordingTooLarge, http.StatusRequestEntityTooLarge},
-		{"conflict", storage.ErrFileConflict, http.StatusConflict},
-		{"internal", errors.New("database unavailable"), http.StatusInternalServerError},
+		{meetings.ErrRecordingEmpty, http.StatusBadRequest},
+		{meetings.ErrRecordingTooLarge, http.StatusRequestEntityTooLarge},
+		{storage.ErrFileConflict, http.StatusConflict},
+		{errors.New("database unavailable"), http.StatusInternalServerError},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service := recordingStub{accept: func(context.Context, string, io.Reader) (int64, error) {
-				return 0, fmt.Errorf("private backend detail: %w", tc.err)
-			}}
-			req := httptest.NewRequest(http.MethodPost, "/meetings", nil)
-			req.Header.Set("Idempotency-Key", "delivery-1")
-			w := httptest.NewRecorder()
-			handlers{recordings: service}.routes().ServeHTTP(w, req)
-			if w.Code != tc.status || strings.Contains(w.Body.String(), "private backend detail") {
-				t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
-			}
-		})
+		service := recordingStub{accept: func(context.Context, string, io.Reader) (int64, error) {
+			return 0, fmt.Errorf("private: %w", tc.err)
+		}}
+		req := httptest.NewRequest(http.MethodPost, "/meetings", nil)
+		req.Header.Set("Idempotency-Key", "delivery-1")
+		w := httptest.NewRecorder()
+		handlers{recordings: service}.routes().ServeHTTP(w, req)
+		if w.Code != tc.status || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("%v: status = %d, headers = %v, body = %q", tc.err, w.Code, w.Header(), w.Body.String())
+		}
 	}
 }

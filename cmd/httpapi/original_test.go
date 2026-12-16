@@ -8,25 +8,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
-
-func TestOriginalRejectsInvalidMeetingIDs(t *testing.T) {
-	for _, id := range []string{"letters", "0", "-1", "9223372036854775808"} {
-		t.Run(id, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			handlers{}.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/meetings/"+id+"/original", nil))
-			if w.Code != http.StatusBadRequest {
-				t.Errorf("status = %d, want 400", w.Code)
-			}
-		})
-	}
-}
 
 type originalStream struct {
 	io.Reader
@@ -47,8 +34,7 @@ func TestOriginalDownloadsExactBytes(t *testing.T) {
 		}
 		return stream, nil
 	}}}
-	w := httptest.NewRecorder()
-	h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/meetings/42/original", nil))
+	w := requestAPI(h, "GET", "/meetings/42/original")
 	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) || !stream.closed {
 		t.Fatalf("status = %d, body = %x, closed = %v", w.Code, w.Body.Bytes(), stream.closed)
 	}
@@ -63,23 +49,19 @@ func TestOriginalDownloadsExactBytes(t *testing.T) {
 
 func TestOriginalHandlesOpenErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
 		err    error
 		status int
 	}{
-		{"missing", fmt.Errorf("private backend detail: %w", storage.ErrFileNotFound), http.StatusNotFound},
-		{"internal", errors.New("private backend detail"), http.StatusInternalServerError},
+		{fmt.Errorf("private: %w", storage.ErrFileNotFound), http.StatusNotFound},
+		{errors.New("private"), http.StatusInternalServerError},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
-				return nil, tc.err
-			}}}
-			w := httptest.NewRecorder()
-			h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/meetings/42/original", nil))
-			if w.Code != tc.status || strings.Contains(w.Body.String(), "private backend detail") {
-				t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
-			}
-		})
+		h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
+			return nil, tc.err
+		}}}
+		w := requestAPI(h, "GET", "/meetings/42/original")
+		if w.Code != tc.status || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("%v: status = %d, body = %q", tc.err, w.Code, w.Body.String())
+		}
 	}
 }
 
@@ -93,17 +75,12 @@ func TestOriginalAbortsTruncatedDownload(t *testing.T) {
 			t.Fatalf("panic = %v, closed = %v", r, stream.closed)
 		}
 	}()
-	h.routes().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/meetings/42/original", nil))
+	requestAPI(h, "GET", "/meetings/42/original")
 }
 
 func TestOriginalOnlyOpensForGet(t *testing.T) {
-	h := handlers{recordings: recordingStub{open: func(context.Context, int64) (io.ReadCloser, error) {
-		t.Fatal("unexpected lookup for an unsupported method")
-		return nil, nil
-	}}}
 	for _, method := range []string{http.MethodHead, http.MethodPost} {
-		w := httptest.NewRecorder()
-		h.routes().ServeHTTP(w, httptest.NewRequest(method, "/meetings/42/original", nil))
+		w := requestAPI(handlers{}, method, "/meetings/42/original")
 		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
 			t.Fatalf("%s: status = %d, Allow = %q", method, w.Code, w.Header().Get("Allow"))
 		}

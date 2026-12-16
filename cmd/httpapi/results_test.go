@@ -34,22 +34,30 @@ func TestReadMeetingResults(t *testing.T) {
 	}
 }
 
-func TestReadMeetingResultErrors(t *testing.T) {
+func TestMeetingErrors(t *testing.T) {
 	for _, tc := range []struct {
-		err    error
-		status int
-		code   string
+		method, path string
+		err          error
+		status       int
+		code         string
 	}{
-		{storage.ErrMeetingNotFound, 404, "meeting_not_found"},
-		{meetings.ErrResultNotReady, 409, "result_not_ready"},
-		{worker.ErrTaskFailed, 409, "task_failed"},
-		{storage.ErrFileNotFound, 500, "file_unavailable"},
-		{errors.New("private"), 500, "internal_error"},
+		{"GET", "transcript", storage.ErrMeetingNotFound, 404, "meeting_not_found"},
+		{"GET", "summary", meetings.ErrResultNotReady, 409, "result_not_ready"},
+		{"GET", "transcript", worker.ErrTaskFailed, 409, "task_failed"},
+		{"GET", "summary", errors.New("disk failure"), 500, "internal_error"},
+		{"POST", "transcribe", storage.ErrFileNotFound, 500, "file_unavailable"},
+		{"POST", "summarize", meetings.ErrTranscriptionNotReady, 409, "transcription_not_ready"},
+		{"POST", "transcribe/retry", meetings.ErrTaskNotStarted, 409, "task_not_started"},
+		{"POST", "summarize/retry", meetings.ErrProviderDisabled, 503, "provider_disabled"},
 	} {
-		h := handlers{recordings: recordingStub{read: func(context.Context, int64, worker.Operation) (string, error) {
-			return "partial", fmt.Errorf("private: %w", tc.err)
-		}}}
-		checkJSON(t, requestAPI(h, "GET", "/meetings/42/transcript"), tc.status, `{"error":"`+tc.code+`"}`)
+		err := fmt.Errorf("private: %w", tc.err)
+		run := func(context.Context, int64, worker.Operation) (meetings.StartResult, error) {
+			return meetings.StartResult{}, err
+		}
+		h := handlers{recordings: recordingStub{
+			start: run, retry: run,
+			read: func(context.Context, int64, worker.Operation) (string, error) { return "partial", err },
+		}}
+		checkJSON(t, requestAPI(h, tc.method, "/meetings/42/"+tc.path), tc.status, `{"error":"`+tc.code+`"}`)
 	}
-	checkJSON(t, requestAPI(handlers{}, "GET", "/meetings/0/summary"), 400, `{"error":"invalid_meeting_id"}`)
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +82,15 @@ func TestMeetingListEmptyAndErrors(t *testing.T) {
 	for _, path := range []string{"/meetings", "/meetings/1/status"} {
 		checkJSON(t, requestAPI(h, "GET", path), 500, `{"error":"internal_error"}`)
 	}
-	for _, id := range []string{"abc", "0", "-1", strings.Repeat("9", 20)} {
-		checkJSON(t, requestAPI(handlers{}, "GET", "/meetings/"+id+"/status"), 400, `{"error":"invalid_meeting_id"}`)
+}
+
+func TestInvalidMeetingID(t *testing.T) {
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/meetings/abc/status"},
+		{"GET", "/meetings/0/summary"},
+		{"POST", "/meetings/-1/transcribe"},
+		{"GET", "/meetings/9223372036854775808/original"},
+	} {
+		checkJSON(t, requestAPI(handlers{}, tc.method, tc.path), 400, `{"error":"invalid_meeting_id"}`)
 	}
 }
