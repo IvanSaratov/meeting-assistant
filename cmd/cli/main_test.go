@@ -127,6 +127,19 @@ func TestTimeoutReadingBody(t *testing.T) {
 	}
 }
 
+func TestJSONEnvironmentOnUsageErrors(t *testing.T) {
+	isolatedCLI(t)
+	t.Setenv("MEETINGS_JSON", "true")
+	for _, args := range [][]string{{"--bad"}, {"list", "--bad"}, {"list", "--config", "missing.json"}} {
+		if got := execute(t, 2, args...); !json.Valid([]byte(got)) {
+			t.Errorf("%v: %s", args, got)
+		}
+	}
+	if got := execute(t, 2, "list", "--json=false", "--bad"); json.Valid([]byte(got)) {
+		t.Fatal(got)
+	}
+}
+
 func TestCLIUsageErrors(t *testing.T) {
 	isolatedCLI(t)
 	if help := execute(t, 0, "--help"); !strings.Contains(help, "list") || !strings.Contains(help, "MEETINGS_URL") {

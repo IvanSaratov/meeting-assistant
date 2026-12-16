@@ -30,10 +30,13 @@ func (c *client) flags() ([]cli.Flag, error) {
 		return sources
 	}
 	c.jsonSource = source("MEETINGS_JSON")
+	// Формат нужен и для ошибок, возникающих до вызова configure.
+	raw, _ := c.jsonSource.Lookup()
+	jsonDefault, _ := strconv.ParseBool(raw)
 	return []cli.Flag{
 		&cli.StringFlag{Name: "url", Usage: "Адрес HTTP-сервера", Value: "http://127.0.0.1:8080", Sources: source("MEETINGS_URL"), Destination: &c.url},
 		&cli.StringFlag{Name: "timeout", Usage: "Время ожидания HTTP-ответа", Value: "2m", Sources: source("MEETINGS_TIMEOUT")},
-		&cli.BoolFlag{Name: "json", Usage: "Выводить результаты и ошибки в JSON [$MEETINGS_JSON]", Destination: &c.json},
+		&cli.BoolFlag{Name: "json", Usage: "Выводить результаты и ошибки в JSON [$MEETINGS_JSON]", Value: jsonDefault, Destination: &c.json},
 		&cli.StringFlag{Name: "config", Usage: "Файл настроек JSON (url, timeout, json)", Sources: source("MEETINGS_CONFIG")},
 	}, nil
 }
@@ -55,13 +58,10 @@ func (c *client) configure(ctx context.Context, cmd *cli.Command) (context.Conte
 	}
 	// Проверяем значения после разбора флагов самой команды.
 	if !cmd.IsSet("json") {
-		c.json = cfg.JSON
-		if v, ok := c.jsonSource.Lookup(); ok {
-			value, err := strconv.ParseBool(v)
-			if err != nil {
-				return ctx, usage("Укажите true или false в MEETINGS_JSON.")
-			}
-			c.json = value
+		if v, ok := c.jsonSource.Lookup(); !ok {
+			c.json = cfg.JSON
+		} else if _, err := strconv.ParseBool(v); err != nil {
+			return ctx, usage("Укажите true или false в MEETINGS_JSON.")
 		}
 	}
 	if !cmd.IsSet("url") && cfg.URL != "" {
