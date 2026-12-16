@@ -18,6 +18,8 @@ import (
 )
 
 type recordingStub struct {
+	start  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
+	retry  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
 	read   func(context.Context, int64, worker.Operation) (string, error)
 	open   func(context.Context, int64) (io.ReadCloser, error)
 	accept func(context.Context, string, io.Reader) (int64, error)
@@ -27,6 +29,14 @@ type recordingStub struct {
 
 func (s recordingStub) ReadResult(ctx context.Context, id int64, op worker.Operation) (string, error) {
 	return s.read(ctx, id, op)
+}
+
+func (s recordingStub) Start(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
+	return s.start(ctx, id, op)
+}
+
+func (s recordingStub) Retry(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
+	return s.retry(ctx, id, op)
 }
 
 func (s recordingStub) List(ctx context.Context) ([]meetings.MeetingListItem, error) {

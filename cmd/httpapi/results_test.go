@@ -43,7 +43,7 @@ func TestReadMeetingResultErrors(t *testing.T) {
 		{storage.ErrMeetingNotFound, 404, "meeting_not_found"},
 		{meetings.ErrResultNotReady, 409, "result_not_ready"},
 		{worker.ErrTaskFailed, 409, "task_failed"},
-		{storage.ErrFileNotFound, 500, "result_unavailable"},
+		{storage.ErrFileNotFound, 500, "file_unavailable"},
 		{errors.New("private"), 500, "internal_error"},
 	} {
 		h := handlers{recordings: recordingStub{read: func(context.Context, int64, worker.Operation) (string, error) {

@@ -105,6 +105,8 @@ type handlers struct {
 		List(context.Context) ([]meetings.MeetingListItem, error)
 		Status(context.Context, int64) (meetings.MeetingStatus, error)
 		ReadResult(context.Context, int64, worker.Operation) (string, error)
+		Start(context.Context, int64, worker.Operation) (meetings.StartResult, error)
+		Retry(context.Context, int64, worker.Operation) (meetings.StartResult, error)
 	}
 }
 
@@ -172,6 +174,11 @@ func (h handlers) routes() http.Handler {
 	mux.HandleFunc("GET /meetings/{id}/status", h.status)
 	mux.HandleFunc("GET /meetings/{id}/transcript", h.result(worker.OperationTranscribe))
 	mux.HandleFunc("GET /meetings/{id}/summary", h.result(worker.OperationSummarize))
+	for _, op := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {
+		path := "POST /meetings/{id}/" + string(op)
+		mux.HandleFunc(path, h.command(op, false))
+		mux.HandleFunc(path+"/retry", h.command(op, true))
+	}
 	mux.HandleFunc("/meetings/{id}/original", h.original)
 	return mux
 }

@@ -37,8 +37,14 @@ func writeMeetingError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "result_not_ready"
 	case errors.Is(err, worker.ErrTaskFailed):
 		status, code = http.StatusConflict, "task_failed"
+	case errors.Is(err, meetings.ErrTranscriptionNotReady):
+		status, code = http.StatusConflict, "transcription_not_ready"
+	case errors.Is(err, meetings.ErrTaskNotStarted):
+		status, code = http.StatusConflict, "task_not_started"
+	case errors.Is(err, meetings.ErrProviderDisabled):
+		status, code = http.StatusServiceUnavailable, "provider_disabled"
 	case errors.Is(err, storage.ErrFileNotFound):
-		code = "result_unavailable"
+		code = "file_unavailable"
 	}
 	writeJSON(w, status, map[string]string{"error": code})
 }
