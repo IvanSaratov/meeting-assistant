@@ -36,7 +36,7 @@ test('server and network errors never appear as empty lists or raw responses', a
   await assert.rejects(request('/meetings'), /соединение/)
 })
 
-test('upload keeps the original bytes and key when retrying a lost response', async t => {
+test('upload keeps the original bytes and key after a lost response and a database outage', async t => {
   const file = new File(['a'], 'x')
   const upload = delivery(file)
   const keys = []
@@ -46,14 +46,17 @@ test('upload keeps the original bytes and key when retrying a lost response', as
     assert.equal(options.body, file)
     keys.push(options.headers['Idempotency-Key'])
     if (keys.length === 1) throw new TypeError()
+    if (keys.length === 2) return Response.json({ error: 'database_unavailable', detail: 'private' }, { status: 503 })
     return Response.json({ meeting_id: 42 })
   })
   await assert.rejects(upload(), /соединение/)
+  await assert.rejects(upload(), { message: 'База данных временно недоступна. Повторите позже.' })
   assert.equal(await upload(), 42)
   await delivery(file)()
   assert.ok(keys[0])
   assert.equal(keys[0], keys[1])
-  assert.notEqual(keys[0], keys[2])
+  assert.equal(keys[0], keys[2])
+  assert.notEqual(keys[0], keys[3])
 })
 
 test('upload explains local errors and server rejections', async t => {

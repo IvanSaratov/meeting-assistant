@@ -170,6 +170,8 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, meetings.ErrRecordingTooLarge.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, storage.ErrFileConflict):
 		http.Error(w, storage.ErrFileConflict.Error(), http.StatusConflict)
+	case errors.Is(err, storage.ErrDatabaseUnavailable):
+		writeMeetingError(w, err, "action", "upload")
 	default:
 		slog.Error("recording upload failed")
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -188,6 +190,10 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	original, err := h.recordings.OpenRecording(r.Context(), id)
+	if errors.Is(err, storage.ErrDatabaseUnavailable) {
+		writeMeetingError(w, err, "action", "original", "meeting_id", id)
+		return
+	}
 	if errors.Is(err, storage.ErrFileNotFound) {
 		http.NotFound(w, r)
 		return

@@ -32,6 +32,8 @@ func (h handlers) result(op worker.Operation) http.HandlerFunc {
 func writeMeetingError(w http.ResponseWriter, err error, fields ...any) {
 	status, code := http.StatusInternalServerError, "internal_error"
 	switch {
+	case errors.Is(err, storage.ErrDatabaseUnavailable):
+		status, code = http.StatusServiceUnavailable, "database_unavailable"
 	case errors.Is(err, storage.ErrMeetingNotFound):
 		status, code = http.StatusNotFound, "meeting_not_found"
 	case errors.Is(err, meetings.ErrResultNotReady):

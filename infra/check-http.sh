@@ -2,24 +2,7 @@
 # Проверка HTTP API в отдельном проекте. Нужны Docker Compose, curl и jq.
 set -euo pipefail
 cd "$(dirname "$0")"
-recording=../meetings/speech/testdata/meeting.txt
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/meetings-check-XXXXXXXX")
-project=$(basename "$tmp" | tr '[:upper:]' '[:lower:]')
-
-# Исключаем рабочую БД, ключи и локальные модели из проверки.
-composeTest() {
-    env -i PATH="$PATH" HOME="$HOME" POSTGRES_PORT=0 HTTP_PORT=0 \
-        SPEECH_PROVIDER="$speech" LLM_PROVIDER="$llm" WORKER_POLL_INTERVAL=100ms \
-        WHISPER_BINARY=/missing/whisper-cli WHISPER_MODEL=/missing/model.bin \
-        docker compose --env-file /dev/null -p "$project" -f compose.yaml "$@"
-}
-
-cleanup() {
-    local status=0
-    composeTest down --volumes --rmi local || status=$?
-    rm -r "$tmp"
-    return "$status"
-}
+source ./check-common.sh check
 
 startServer() {
     speech=$1
@@ -28,36 +11,9 @@ startServer() {
     base="http://$(composeTest port httpapi 8080)"
 }
 
-request() {
-    local expected=$1 method=$2 path=$3 code
-    shift 3
-    code=$(curl -q --noproxy '*' -sS --max-time 10 -o "$tmp/body" -w '%{http_code}' \
-        -X "$method" "$base$path" "$@")
-    if [[ "$code" != "$expected" ]]; then
-        echo "$method $path — ожидали $expected, получили $code" >&2
-        exit 1
-    fi
-}
-
-waitForState() {
-    local expected=$1 state
-    for i in {1..100}; do
-        request 200 GET "$meeting/status"
-        state=$(jq -er .state "$tmp/body")
-        if [[ "$state" == "$expected" ]]; then return; fi
-        if [[ "$state" == failed ]]; then break; fi
-        sleep 0.1
-    done
-    echo "$meeting — ожидали $expected, получили $state" >&2
-    exit 1
-}
-
 # Указываем несуществующий путь к Whisper, чтобы проверить повтор после сбоя.
-speech=whispercpp
-llm=test
-trap cleanup EXIT
 composeTest build httpapi
-startServer "$speech" "$llm"
+startServer whispercpp test
 request 200 GET /health
 request 200 GET /meetings
 jq -e '. == []' "$tmp/body" >/dev/null

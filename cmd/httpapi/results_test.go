@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -31,6 +33,36 @@ func TestReadMeetingResults(t *testing.T) {
 		if w.Code != 200 || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Body.String() != tc.text {
 			t.Fatalf("%s: HTTP %d, headers %v, %d bytes", path, w.Code, w.Header(), w.Body.Len())
 		}
+	}
+}
+
+func TestDatabaseOutageHTTP(t *testing.T) {
+	err := fmt.Errorf("private: %w", storage.ErrDatabaseUnavailable)
+	h := handlers{recordings: recordingStub{
+		accept: func(context.Context, string, io.Reader) (int64, error) { return 0, err },
+		list:   func(context.Context) ([]meetings.MeetingListItem, error) { return nil, err },
+		status: func(context.Context, int64) (meetings.MeetingStatus, error) { return meetings.MeetingStatus{}, err },
+		open:   func(context.Context, int64) (io.ReadCloser, error) { return nil, err },
+		read:   func(context.Context, int64, worker.Operation) (string, error) { return "", err },
+		start: func(context.Context, int64, worker.Operation) (meetings.StartResult, error) {
+			return meetings.StartResult{}, err
+		},
+	}}
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/meetings"},
+		{"GET", "/meetings/42/status"},
+		{"GET", "/meetings/42/original"},
+		{"GET", "/meetings/42/summary"},
+		{"POST", "/meetings/42/transcribe"},
+		{"POST", "/meetings"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Idempotency-Key", "delivery-1")
+			w := httptest.NewRecorder()
+			h.routes().ServeHTTP(w, req)
+			checkJSON(t, w, 503, `{"error":"database_unavailable"}`)
+		})
 	}
 }
 

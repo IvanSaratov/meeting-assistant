@@ -37,18 +37,23 @@ async function getResponse(path, options) {
     if (response.status === 413) throw new Error('Размер файла превышает лимит сервера.')
     if (response.status === 409 && path === '/meetings') throw new Error('Ключ уже использован. Выберите файл заново.')
     if (response.status === 404) throw new Error('Встреча не найдена. Проверьте номер в ссылке.')
-    const failure = await response.json().catch(() => null)
-    const message = {
-      result_not_ready: 'Результат ещё не готов.',
-      file_unavailable: 'Файл встречи недоступен.',
-      task_failed: 'Операция завершилась ошибкой. Повторите её.',
-      task_not_started: 'Сначала запустите обработку.',
-      transcription_not_ready: 'Сначала дождитесь расшифровки.',
-      provider_disabled: 'Обработчик этой операции отключён на сервере.',
-    }[failure?.error]
+    const message = await serverMessage(response)
     throw new Error(message || 'Сервер не смог выполнить запрос. Попробуйте ещё раз.')
   }
   return response
+}
+
+export async function serverMessage(response) {
+  const failure = await response.json().catch(() => null)
+  return {
+    database_unavailable: 'База данных временно недоступна. Повторите позже.',
+    result_not_ready: 'Результат ещё не готов.',
+    file_unavailable: 'Файл встречи недоступен.',
+    task_failed: 'Операция завершилась ошибкой. Повторите её.',
+    task_not_started: 'Сначала запустите обработку.',
+    transcription_not_ready: 'Сначала дождитесь расшифровки.',
+    provider_disabled: 'Обработчик этой операции отключён на сервере.',
+  }[failure?.error]
 }
 
 export async function request(path, options) {

@@ -85,6 +85,21 @@ func TestUploadRetries(t *testing.T) {
 	check(1, "--upload-retries", "0")
 }
 
+func TestDatabaseOutageCLI(t *testing.T) {
+	isolatedCLI(t)
+	path := recordingFile(t)
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"error":"database_unavailable","detail":"private"}`)
+	})
+	got := execute(t, 1, "load", "--json", "--key", "same", path)
+	var failure cliError
+	if err := json.Unmarshal([]byte(got), &failure); err != nil || failure.Code != "database_unavailable" ||
+		failure.Key != "same" || failure.Message != "База данных временно недоступна. Повторите позже." {
+		t.Fatalf("upload during outage: %s", got)
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
 	isolatedCLI(t)
 	path := recordingFile(t)

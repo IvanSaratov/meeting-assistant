@@ -1,4 +1,4 @@
-import { timecode } from './meetings.js'
+import { serverMessage, timecode } from './meetings.js'
 
 const audio = document.querySelector('audio')
 const button = document.querySelector('#playback')
@@ -35,9 +35,9 @@ export function setupPlayer(id) {
   download.href = '/meetings/' + id + '/original'
 }
 
-function playbackFailed() {
+function playbackFailed(message) {
   clearAudio()
-  error.textContent = 'Не удалось воспроизвести запись. Попробуйте снова или скачайте оригинал.'
+  error.textContent = message || 'Не удалось воспроизвести запись. Попробуйте снова или скачайте оригинал.'
   error.hidden = false
 }
 
@@ -52,7 +52,11 @@ button.onclick = async () => {
       button.setAttribute('aria-label', 'Загрузка записи')
       duration.textContent = 'Загрузка…'
       const response = await fetch(download.href, { signal: controller.signal, redirect: 'error' })
-      if (!response.ok) return playbackFailed()
+      if (!response.ok) {
+        const message = await serverMessage(response)
+        if (!controller.signal.aborted) playbackFailed(message)
+        return
+      }
       // Сервер не поддерживает Range. Для перемотки загружаем запись целиком.
       const file = await response.blob()
       if (controller.signal.aborted) return

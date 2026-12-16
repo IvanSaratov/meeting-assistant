@@ -45,6 +45,7 @@ func (c *client) send(req *http.Request, onError func(*http.Response) *cliError)
 }
 
 var serverMessages = map[string]string{
+	"database_unavailable":    "База данных временно недоступна. Повторите позже.",
 	"meeting_not_found":       "Встреча с этим ID не найдена.",
 	"result_not_ready":        "Результат ещё не готов. Проверьте статус встречи.",
 	"task_failed":             "Обработка завершилась ошибкой. Узнайте причину через status и повторите операцию через retry.",
