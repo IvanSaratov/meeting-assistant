@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Сборка и модульные тесты Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Проверить форматирование
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "Отформатируйте файлы с помощью gofmt"
+            echo "$files"
+            exit 1
+          fi
+
+      - run: go vet ./...
+
+      - name: Собрать сервер и CLI
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/httpapi" ./cmd/httpapi
+          go build -trimpath -o "$RUNNER_TEMP/meetings" ./cmd/cli
+
+      - name: Запустить модульные тесты с детектором гонок
+        shell: bash
+        run: |
+          env -u TEST_POSTGRES_URL go test -count=1 -race -coverpkg=./... -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go tool cover -func="$RUNNER_TEMP/coverage.out" | awk '
+            /^total:/ { print; coverage = $NF + 0 }
+            END {
+              if (coverage < 70) {
+                print "Покрытие модульными тестами должно быть не ниже 70%."
+                exit 1
+              }
+            }
+          '
+
+  postgres:
+    name: Тесты с PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: meetings
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: meetings_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U meetings -d meetings_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Запустить тесты хранилища
+        env:
+          TEST_POSTGRES_URL: postgres://meetings:ci@127.0.0.1:5432/meetings_test?sslmode=disable
+        shell: bash
+        run: |
+          go test -count=1 -race -v ./meetings/storage/postgres | tee "$RUNNER_TEMP/postgres.log"
+          if grep -q '^[[:space:]]*--- SKIP:' "$RUNNER_TEMP/postgres.log"; then
+            echo "Часть тестов PostgreSQL пропущена. Проверьте TEST_POSTGRES_URL."
+            exit 1
+          fi
+
+  ui:
+    name: Тесты веб-интерфейса
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: node --test cmd/ui/*.test.mjs
