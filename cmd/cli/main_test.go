@@ -140,6 +140,18 @@ func TestJSONEnvironmentOnUsageErrors(t *testing.T) {
 	}
 }
 
+func TestInvalidDotEnv(t *testing.T) {
+	isolatedCLI(t)
+	if err := os.WriteFile(".env", []byte("broken@=sensitive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := execute(t, 2, "list", "--json")
+	if !json.Valid([]byte(got)) || strings.Contains(got, "sensitive") {
+		t.Fatal(got)
+	}
+	execute(t, 0, "--help")
+}
+
 func TestCLIUsageErrors(t *testing.T) {
 	isolatedCLI(t)
 	if help := execute(t, 0, "--help"); !strings.Contains(help, "list") || !strings.Contains(help, "MEETINGS_URL") {

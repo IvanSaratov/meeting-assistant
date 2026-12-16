@@ -22,11 +22,10 @@ func main() {
 }
 
 type client struct {
-	url        string
-	json       bool
-	jsonSource cli.ValueSourceChain
-	http       http.Client
-	out        io.Writer
+	url  string
+	json bool
+	http http.Client
+	out  io.Writer
 }
 
 type cliError struct {
@@ -43,33 +42,30 @@ func usage(message string) error {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := &client{out: stdout}
-	flags, err := c.flags()
-	if err == nil {
-		cmd := &cli.Command{
-			Name: "meetings", Usage: "Записи встреч, расшифровки и выжимки",
-			Writer: stdout, ErrWriter: stderr, Flags: flags,
-			Before: c.configure,
-			OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
-				return usage("Проверьте параметры команды. " + err.Error())
+	cmd := &cli.Command{
+		Name: "meetings", Usage: "Записи встреч, расшифровки и выжимки",
+		Writer: stdout, ErrWriter: stderr,
+		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+			return usage("Проверьте параметры команды. " + err.Error())
+		},
+		ExitErrHandler: func(context.Context, *cli.Command, error) {},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.NArg() != 0 {
+				return usage(fmt.Sprintf("Неизвестная команда %q. Список команд — meetings --help.", cmd.Args().First()))
+			}
+			return cli.ShowRootCommandHelp(cmd)
+		},
+		Commands: []*cli.Command{
+			{Name: "list", Usage: "Показать список встреч", Action: c.list},
+			{
+				Name: "load", ArgsUsage: "<path>", Usage: "Загрузить запись без запуска обработки",
+				Flags:  []cli.Flag{&cli.StringFlag{Name: "key", Usage: "Ключ для повторной отправки той же записи"}},
+				Action: c.load,
 			},
-			ExitErrHandler: func(context.Context, *cli.Command, error) {},
-			Action: func(_ context.Context, cmd *cli.Command) error {
-				if cmd.NArg() != 0 {
-					return usage(fmt.Sprintf("Неизвестная команда %q. Список команд — meetings --help.", cmd.Args().First()))
-				}
-				return cli.ShowRootCommandHelp(cmd)
-			},
-			Commands: []*cli.Command{
-				{Name: "list", Usage: "Показать список встреч", Action: c.list},
-				{
-					Name: "load", ArgsUsage: "<path>", Usage: "Загрузить запись без запуска обработки",
-					Flags:  []cli.Flag{&cli.StringFlag{Name: "key", Usage: "Ключ для повторной отправки той же записи"}},
-					Action: c.load,
-				},
-			},
-		}
-		err = cmd.Run(ctx, args)
+		},
 	}
+	c.addSettings(cmd)
+	err := cmd.Run(ctx, args)
 	if err == nil {
 		return 0
 	}
