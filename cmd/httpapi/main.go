@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
@@ -173,6 +174,7 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 
 func (h handlers) routes() http.Handler {
 	mux := http.NewServeMux()
+	ui.Register(mux)
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /meetings", h.upload)
 	mux.HandleFunc("GET /meetings", h.list)
