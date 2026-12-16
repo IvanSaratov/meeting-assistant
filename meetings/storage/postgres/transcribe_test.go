@@ -105,6 +105,12 @@ func TestTranscribeMeeting(t *testing.T) {
 	if got, err := service.ReadResult(ctx, id, op); got != "" || !errors.Is(err, worker.ErrTaskFailed) {
 		t.Fatalf("after LLM failure: got %q, %v; want no summary", got, err)
 	}
+	failed, err := service.Status(ctx, id)
+	if err != nil || failed.State != meetings.StateFailed || failed.ErrorMessage != "Не удалось составить выжимку" ||
+		failed.Summary.State != meetings.StateFailed || failed.Summary.ErrorMessage != failed.ErrorMessage ||
+		failed.Transcription.State != meetings.StateTranscribed || failed.Transcription.ErrorMessage != "" {
+		t.Fatalf("status after summary failure: %+v, %v", failed, err)
+	}
 	if retry, err := service.Retry(ctx, id, op); err != nil || retry != summary {
 		t.Fatalf("retry summary: %+v, %v; want %+v", retry, err, summary)
 	}
@@ -113,6 +119,12 @@ func TestTranscribeMeeting(t *testing.T) {
 	if err != nil || after.Transcription != record.Transcription || after.Summary.TaskID != summary.TaskID ||
 		after.Summary.Attempt != 2 || after.Summary.State != "summarized" || after.Summary.ResultKey == record.Transcription.ResultKey {
 		t.Fatalf("after summary retry: %+v, %v", after, err)
+	}
+	completed, err := service.Status(ctx, id)
+	if err != nil || completed.State != meetings.StateCompleted || completed.ErrorMessage != "" ||
+		completed.Transcription != failed.Transcription || completed.Summary.State != meetings.StateSummarized ||
+		completed.Summary.ErrorMessage != "" || !completed.StateChangedAt.Equal(completed.Summary.StateChangedAt) {
+		t.Fatalf("status after summary retry: %+v, %v", completed, err)
 	}
 	checkPublishedText(t, ctx, service, worker.Task{MeetingID: id, Operation: worker.OperationTranscribe}, text)
 	checkPublishedText(t, ctx, service, worker.Task{MeetingID: id, Operation: op}, testmeeting.Summary)

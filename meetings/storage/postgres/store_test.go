@@ -116,37 +116,6 @@ func TestRecordingRegistration(t *testing.T) {
 	}
 }
 
-func TestMeetingStatusWithBothOperations(t *testing.T) {
-	db := testDB(t)
-	service := recordingService(t, db)
-	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
-	transcriptKey, summaryKey := storage.FileKey{2}, storage.FileKey{3}
-	_, err := db.Exec(`INSERT INTO processing_tasks (meeting_id, operation, state, error_message, result_key)
-		VALUES ($1, 'transcribe', 'transcribed', NULL, $2), ($1, 'summarize', 'failed', 'timeout', NULL)`, id, transcriptKey[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	status, err := service.Status(ctx, id)
-	if err != nil || status.State != meetings.StateFailed || status.ErrorMessage != "timeout" ||
-		status.Transcription.State != meetings.StateTranscribed || status.Transcription.ErrorMessage != "" ||
-		status.Summary.State != meetings.StateFailed || status.Summary.ErrorMessage != "timeout" {
-		t.Fatalf("status after summary failure: %+v, %v", status, err)
-	}
-	transcription := status.Transcription
-	_, err = db.Exec(`UPDATE processing_tasks SET state = 'summarized', error_message = NULL, result_key = $2
-		WHERE meeting_id = $1 AND operation = 'summarize'`, id, summaryKey[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, err = service.Status(ctx, id)
-	if err != nil || status.State != meetings.StateCompleted || status.ErrorMessage != "" ||
-		status.Transcription != transcription || status.Summary.State != meetings.StateSummarized ||
-		status.Summary.ErrorMessage != "" || !status.StateChangedAt.Equal(status.Summary.StateChangedAt) {
-		t.Fatalf("status after summary success: %+v, %v", status, err)
-	}
-}
-
 func concurrentResult[T comparable](t *testing.T, call func() (T, error)) T {
 	t.Helper()
 	var results [2]T
@@ -199,7 +168,7 @@ func TestConcurrentRecordingUploads(t *testing.T) {
 	}
 }
 
-func TestOneTaskPerMeetingOperation(t *testing.T) {
+func TestTaskConstraints(t *testing.T) {
 	db := testDB(t)
 	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	transcribe := insertCreatedTask(t, db, id, "transcribe")
@@ -222,13 +191,7 @@ func TestOneTaskPerMeetingOperation(t *testing.T) {
 			t.Errorf("inserting %q: got %v, want SQLSTATE %s", tc.operation, err, tc.want)
 		}
 	}
-}
 
-func TestTaskRejectsInvalidStateOrResult(t *testing.T) {
-	db := testDB(t)
-	id := register(t, NewMetadataStore(db), storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
-	insertCreatedTask(t, db, id, "transcribe")
-	insertCreatedTask(t, db, id, "summarize")
 	key := storage.FileKey{2}
 	for _, tc := range []struct {
 		operation, state string
@@ -262,26 +225,17 @@ func TestClaimOnlyChangesSelectedTask(t *testing.T) {
 	first := insertCreatedTask(t, db, id, "transcribe")
 	second := insertCreatedTask(t, db, id, "summarize")
 
-	task, ok, err := store.Claim(ctx)
 	want := worker.Task{ID: first, MeetingID: id, Operation: worker.OperationTranscribe, Attempt: 1}
-	if err != nil || !ok || task != want {
-		t.Fatalf("Claim returned %+v, %t, %v; want %+v", task, ok, err, want)
-	}
-	for taskID, want := range map[int64]string{first: "processing", second: "created"} {
-		var state string
-		err := db.QueryRow("SELECT state FROM processing_tasks WHERE id = $1", taskID).Scan(&state)
-		if err != nil || state != want {
-			t.Fatalf("task %d: got %q, %v; want %q", taskID, state, err, want)
-		}
+	if got := claimTask(t, store); got != want {
+		t.Fatalf("first claim returned %+v, want %+v", got, want)
 	}
 	status, err := store.Status(ctx, id)
 	if err != nil || status.Transcription.State != "processing" || status.Summary.State != "created" {
 		t.Fatalf("status after first claim: %+v, %v", status, err)
 	}
-	task, ok, err = store.Claim(ctx)
 	want = worker.Task{ID: second, MeetingID: id, Operation: worker.OperationSummarize, Attempt: 1}
-	if err != nil || !ok || task != want {
-		t.Fatalf("second claim returned %+v, %t, %v; want %+v", task, ok, err, want)
+	if got := claimTask(t, store); got != want {
+		t.Fatalf("second claim returned %+v, want %+v", got, want)
 	}
 }
 
