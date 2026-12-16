@@ -44,16 +44,10 @@ func TestConcurrentRetries(t *testing.T) {
 			}
 			return tc.output, nil
 		}
-		service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-			Metadata: store, Queue: store, Files: NewFileStore(db),
-			Speech: speechFunc(process),
-			LLM: llmFunc(func(ctx context.Context, text string) (string, error) {
+		service := processingService(t, store, speechFunc(process),
+			llmFunc(func(ctx context.Context, text string) (string, error) {
 				return process(ctx, strings.NewReader(text))
-			}),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+			}))
 		start, err := service.Start(ctx, id, tc.op)
 		if err != nil {
 			t.Fatal(err)

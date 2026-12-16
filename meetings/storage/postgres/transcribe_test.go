@@ -39,22 +39,17 @@ func TestTranscribeMeeting(t *testing.T) {
 		speechCalls++
 		return speech.TestClient{}.Transcribe(ctx, input)
 	})
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db), Speech: client,
-		LLM: llmFunc(func(ctx context.Context, text string) (string, error) {
-			llmCalls++
-			if text != testmeeting.Transcript {
-				t.Error("LLM received a different transcript")
-			}
-			if llmCalls == 1 {
-				return "неполный ответ", errors.New("LLM unavailable")
-			}
-			return llm.TestClient{}.Summarize(ctx, text)
-		}),
+	summarizer := llmFunc(func(ctx context.Context, text string) (string, error) {
+		llmCalls++
+		if text != testmeeting.Transcript {
+			t.Error("LLM received a different transcript")
+		}
+		if llmCalls == 1 {
+			return "неполный ответ", errors.New("LLM unavailable")
+		}
+		return llm.TestClient{}.Summarize(ctx, text)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := processingService(t, store, client, summarizer)
 	file, err := os.Open("../../speech/testdata/meeting.txt")
 	if err != nil {
 		t.Fatal(err)

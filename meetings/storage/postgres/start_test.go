@@ -20,13 +20,7 @@ func TestStartMeetingOperations(t *testing.T) {
 	db := testDB(t)
 	db.SetMaxOpenConns(1)
 	store := NewMetadataStore(db)
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db),
-		Speech: speech.TestClient{}, LLM: llm.TestClient{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := processingService(t, store, speech.TestClient{}, llm.TestClient{})
 	disabled := recordingService(t, db)
 	id, err := service.AcceptRecording(ctx, "delivery", strings.NewReader("audio"))
 	if err != nil {

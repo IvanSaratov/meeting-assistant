@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 	"github.com/lib/pq"
@@ -45,9 +47,19 @@ func insertCreatedTask(t *testing.T, db *sql.DB, meetingID int64, operation stri
 
 func recordingService(t *testing.T, db *sql.DB) *meetings.RecordingService {
 	t.Helper()
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Files: NewFileStore(db), Metadata: NewMetadataStore(db), TempDir: t.TempDir(),
-	})
+	return processingService(t, NewMetadataStore(db), nil, nil)
+}
+
+func processingService(t *testing.T, store *MetadataStore, recognizer speech.Client, summarizer llm.Client) *meetings.RecordingService {
+	t.Helper()
+	cfg := meetings.RecordingConfig{
+		Files: NewFileStore(store.db), Metadata: store, TempDir: t.TempDir(),
+		Speech: recognizer, LLM: summarizer,
+	}
+	if recognizer != nil || summarizer != nil {
+		cfg.Queue = store
+	}
+	service, err := meetings.NewRecordingService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

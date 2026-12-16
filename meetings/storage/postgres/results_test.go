@@ -149,18 +149,13 @@ func TestWorkerContinuesAfterProviderFailure(t *testing.T) {
 	db := testDB(t)
 	store := NewMetadataStore(db)
 	const reason = "Сервис выжимки недоступен"
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db),
-		Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
-			return "Вторая встреча", nil
-		}),
-		LLM: llmFunc(func(context.Context, string) (string, error) {
-			return "", meetings.TaskError(reason)
-		}),
+	recognizer := speechFunc(func(context.Context, io.Reader) (string, error) {
+		return "Вторая встреча", nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	summarizer := llmFunc(func(context.Context, string) (string, error) {
+		return "", meetings.TaskError(reason)
+	})
+	service := processingService(t, store, recognizer, summarizer)
 	ctx := context.Background()
 	first := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	second, err := service.AcceptRecording(ctx, "second", strings.NewReader("audio"))
@@ -207,12 +202,7 @@ func TestWorkerReportsFailureWriteError(t *testing.T) {
 	db := testDB(t)
 	db.SetMaxOpenConns(1)
 	store := NewMetadataStore(db)
-	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Metadata: store, Queue: store, Files: NewFileStore(db), Speech: speech.TestClient{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := processingService(t, store, speech.TestClient{}, nil)
 	id, err := service.AcceptRecording(context.Background(), "first", strings.NewReader("audio"))
 	if err != nil {
 		t.Fatal(err)
