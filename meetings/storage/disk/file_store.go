@@ -19,7 +19,7 @@ type FileStore struct {
 
 var _ storage.FileStore = (*FileStore)(nil)
 
-// NewFileStore открывает или создаёт доверенный каталог для файлов встречи.
+// NewFileStore создаёт каталог, если его ещё нет. Каталог должен быть доверенным.
 // Файловая система должна поддерживать жёсткие ссылки и синхронизацию каталога.
 func NewFileStore(dir string) (*FileStore, error) {
 	if dir == "" {
@@ -59,7 +59,7 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Link делает доступным сразу весь файл и сохраняет победителя при гонке.
+	// Link не перезапишет файл, если другой запрос успел сохранить его первым.
 	err = os.Link(tmp.Name(), filepath.Join(s.dir, key.String()))
 	if errors.Is(err, os.ErrExist) {
 		err = s.checkExisting(ctx, key, digest)
@@ -112,7 +112,7 @@ func (s *FileStore) Check(ctx context.Context, key storage.FileKey) error {
 	return file.Close()
 }
 
-// Open открывает файл с начала.
+// Open возвращает отдельный дескриптор файла для каждого читателя.
 func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -49,7 +49,7 @@ function showMeeting(meeting) {
     requestedView = null
     $('#command-error').hidden = true
   }
-  // После потерянного ответа POST сверяем результат с сохранённым состоянием.
+  // Сервер мог принять команду, даже если ответ на POST потерялся.
   const updated = requestedView && operationChanged(current[requestedView], meeting[requestedView])
   if (updated) $('#command-error').hidden = true
   current = meeting

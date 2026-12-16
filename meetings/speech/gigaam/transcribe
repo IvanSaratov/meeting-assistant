@@ -24,7 +24,7 @@ try:
     if device not in ("cpu", "mps"):
         raise SystemExit("Выбери cpu или mps")
     model = gigaam.load_model("v4_rnnt", device=device)
-    # Загружаем детектор вместе с основной моделью до чтения аудио.
+    # Если детектор не загрузится, вернём код 3 до чтения аудио.
     get_vad_model(next(model.parameters()).device, model_path=None)
 except Exception as error:
     print(error, file=sys.stderr)

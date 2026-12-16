@@ -20,7 +20,8 @@ type StartResult struct {
 	Text   string
 }
 
-// Start ставит операцию в очередь, только если задачи ещё нет.
+// Start ставит операцию в очередь один раз. Повторный вызов возвращает ID
+// активной задачи или готовый текст. После сбоя нужен Retry.
 func (s *RecordingService) Start(ctx context.Context, meetingID int64, op worker.Operation) (StartResult, error) {
 	record, task, err := s.lookupOperation(ctx, meetingID, op)
 	if err != nil {
@@ -39,7 +40,7 @@ func (s *RecordingService) Start(ctx context.Context, meetingID int64, op worker
 	return StartResult{TaskID: id}, nil
 }
 
-// Retry возвращает в очередь только задачу с неудачной попыткой.
+// Retry возвращает задачу в очередь после сбоя, сохраняя её ID.
 func (s *RecordingService) Retry(ctx context.Context, meetingID int64, op worker.Operation) (StartResult, error) {
 	record, task, err := s.lookupOperation(ctx, meetingID, op)
 	if err != nil {
@@ -88,7 +89,8 @@ func (s *RecordingService) resolveQueueError(ctx context.Context, meetingID int6
 	if !errors.Is(cause, worker.ErrTaskCompleted) && !errors.Is(cause, worker.ErrTaskNotActive) {
 		return StartResult{}, cause
 	}
-	// Другой запрос уже изменил задачу. Даже при новом сбое повторно её не ставим.
+	// Другой запрос успел изменить задачу. Перечитываем её, чтобы два
+	// одновременных повтора не запустили две попытки подряд.
 	_, task, err := s.lookupOperation(ctx, meetingID, op)
 	if err != nil {
 		return StartResult{}, err

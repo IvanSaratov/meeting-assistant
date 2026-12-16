@@ -13,7 +13,8 @@ import (
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
 
-// FailInterruptedTasks вызывается только при остановленном пуле единственного экземпляра.
+// FailInterruptedTasks переводит все задачи из processing в failed.
+// Вызывайте только при остановленном пуле, когда других экземпляров сервиса нет.
 func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL connection pool is not configured")
@@ -90,7 +91,7 @@ func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation 
 	}
 }
 
-// Retry возвращает в очередь только ту попытку, сбой которой видел вызывающий код.
+// Retry возвращает задачу в очередь, если номер неудачной попытки совпал с task.Attempt.
 func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL connection pool is not configured")
@@ -103,7 +104,7 @@ func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
 	return taskChange(task, meetings.StateCreated, "retry", err)
 }
 
-// Claim берёт старейшую задачу, пропуская задачи, занятые другими воркерами.
+// Claim пропускает заблокированные задачи и выдаёт самую старую из доступных.
 func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	if s == nil || s.db == nil {
 		return worker.Task{}, false, errors.New("PostgreSQL connection pool is not configured")
@@ -169,7 +170,8 @@ func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state 
 	if task.Attempt < 1 {
 		return worker.ErrTaskNotActive
 	}
-	// После повтора меняется номер попытки, а после успешного коммита — состояние.
+	// Номер попытки защищает от запоздалого ответа предыдущего воркера.
+	// Проверка состояния не даёт завершить одну попытку дважды.
 	const query = `UPDATE processing_tasks
 		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3

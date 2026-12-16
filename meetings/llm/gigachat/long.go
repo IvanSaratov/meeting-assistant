@@ -27,7 +27,8 @@ func transcriptParts(text string) []string {
 	return append(transcriptParts(left), transcriptParts(right)...)
 }
 
-// Ищем конец предложения или слова вблизи середины. Текст без пробелов делим по границе символа.
+// Слева от середины ищем конец предложения, затем границу слова.
+// В крайнем случае делим текст между символами UTF-8.
 func splitTranscript(text string) (string, string) {
 	mid := len(text) / 2
 	space := 0

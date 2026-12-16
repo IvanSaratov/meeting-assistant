@@ -143,7 +143,7 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handlers) original(w http.ResponseWriter, r *http.Request) {
-	// Открытие оригинала запускает чтение его частей из хранилища даже для HEAD.
+	// HEAD тоже попадает в этот обработчик. В PostgreSQL уже сам Open читает первую часть файла.
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
@@ -167,7 +167,7 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="meeting-%d-original"`, id))
 	if _, err := io.Copy(w, original); err != nil {
-		// Обрыв соединения сообщает клиенту, что оригинал получен не полностью.
+		// Если заголовки уже ушли, клиент узнает о неполной загрузке по обрыву ответа.
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -208,7 +208,7 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 }
 
 func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {
-	// При сбое любой части останавливаем обе до закрытия пула БД.
+	// Сервер и воркер используют один пул БД. Перед его закрытием ждём обоих.
 	ctx, stop := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() {
@@ -272,7 +272,7 @@ func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpC
 			err = errors.Join(err, serveErr)
 		}
 	}
-	// Serve уже вышел. Прерываем оставшиеся обращения к хранилищу и чтение тела запроса.
+	// После выхода из Serve обработчики ещё могут ждать данные от клиента или хранилища.
 	cancelRequests()
 	if err != nil {
 		err = errors.Join(err, server.Close())

@@ -14,7 +14,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
-// ErrResultNotReady означает, что операцию ещё не запустили или она не завершилась.
+// ErrResultNotReady — операцию ещё не запускали, она в очереди или выполняется.
 var ErrResultNotReady = errors.New("meeting result is not ready")
 
 // ReadResult возвращает сохранённую расшифровку или выжимку без запуска обработки.
@@ -64,7 +64,6 @@ func (s *RecordingService) CompleteTask(ctx context.Context, task worker.Task, t
 	return nil
 }
 
-// saveText сохраняет неизменяемый результат до его привязки к встрече.
 func (s *RecordingService) saveText(ctx context.Context, task worker.Task, text string) (storage.FileKey, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.FileKey{}, err
@@ -74,8 +73,8 @@ func (s *RecordingService) saveText(ctx context.Context, task worker.Task, text 
 	}
 	data := []byte(text)
 	digest := sha256.Sum256(data)
-	// Для оригинала берём SHA-256 произвольного ключа доставки. Другой хеш
-	// разделяет ключи, даже если строка доставки совпала с описанием результата.
+	// Строку вида «ID:операция:хеш» клиент может прислать как ключ доставки.
+	// Поэтому для оригинала используем SHA-256, а для результата — SHA-512/256.
 	key := sha512.Sum512_256(fmt.Appendf(nil, "%d:%s:%x", task.MeetingID, task.Operation, digest))
 	if err := s.config.Files.Put(ctx, key, bytes.NewReader(data), int64(len(data)), digest); err != nil {
 		return storage.FileKey{}, fmt.Errorf("save %s result: %w", task.Operation, err)

@@ -14,7 +14,7 @@ var (
 	ErrInvalidResponse = errors.New("invalid or incomplete LLM response")
 )
 
-// Client составляет краткую выжимку по расшифровке встречи.
+// Client составляет выжимку по расшифровке встречи.
 type Client interface {
 	Summarize(ctx context.Context, transcript string) (string, error)
 }

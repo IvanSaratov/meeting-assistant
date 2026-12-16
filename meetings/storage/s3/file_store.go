@@ -39,7 +39,7 @@ func NewFileStore(client *awss3.Client, bucket string) (*FileStore, error) {
 	return &FileStore{client: client, bucket: bucket}, nil
 }
 
-// Put создаёт объект условным запросом и проверяет уже сохранённые байты при повторе.
+// Put создаёт объект, только если ключ свободен. При повторе сверяет SHA-256.
 func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error {
 	_, err := s.client.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket:         aws.String(s.bucket),
@@ -78,7 +78,7 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, size
 			return storage.ErrFileConflict
 		}
 	}
-	// У объектов из совместимых хранилищ полная контрольная сумма бывает недоступна.
+	// Если хранилище не вернуло SHA-256 всего объекта, считаем хеш сами.
 	r, err := s.Open(ctx, key)
 	if err != nil {
 		return err

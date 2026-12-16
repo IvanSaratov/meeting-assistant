@@ -23,7 +23,7 @@ func TestSaveTextKeepsOriginalAndResultsSeparate(t *testing.T) {
 	service := RecordingService{config: RecordingConfig{Files: files}}
 	const original = "recording\x00\xff"
 	const transcript = "Встреча в пятницу.\r\nНачало в 10:00.\n"
-	// Клиент может прислать строку, совпадающую с данными для ключа результата.
+	// Намеренно берём для загрузки ту же строку, которую хеширует saveText.
 	delivery := fmt.Sprintf("42:transcribe:%x", sha256.Sum256([]byte(transcript)))
 	originalKey := storage.FileKey(sha256.Sum256([]byte(delivery)))
 	if err := files.Put(ctx, originalKey, strings.NewReader(original), int64(len(original)), sha256.Sum256([]byte(original))); err != nil {

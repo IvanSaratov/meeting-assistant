@@ -10,13 +10,13 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/internal/testmeeting"
 )
 
-// ErrUnknownRecording означает, что тестовый клиент не узнал контрольную запись.
+// ErrUnknownRecording означает, что запись не передали или она отличается от образца.
 var ErrUnknownRecording = errors.New("unknown test recording")
 
 //go:embed testdata/meeting.txt
 var testRecording string
 
-// TestClient возвращает подготовленный текст только для контрольного файла.
+// TestClient возвращает готовую расшифровку только для testdata/meeting.txt.
 type TestClient struct{}
 
 func (TestClient) Transcribe(ctx context.Context, recording io.Reader) (string, error) {

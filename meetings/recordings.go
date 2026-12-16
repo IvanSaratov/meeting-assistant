@@ -21,29 +21,30 @@ var (
 	ErrRecordingEmpty    = errors.New("recording is empty")
 )
 
-// RecordingConfig задаёт хранилища и доступные операции сервиса встреч.
+// RecordingConfig определяет, где хранить записи и чем их обрабатывать.
 type RecordingConfig struct {
 	Files    storage.FileStore
 	Metadata storage.MetadataStore
 	Queue    worker.TaskQueue
 	Speech   speech.Client
 	LLM      llm.Client
-	// SpeechTimeout ограничивает чтение записи и распознавание. По умолчанию 30 минут.
+	// SpeechTimeout включает чтение записи и распознавание. По умолчанию 30 минут.
 	SpeechTimeout time.Duration
-	// LLMTimeout ограничивает чтение расшифровки и составление выжимки. По умолчанию 2 минуты.
+	// LLMTimeout ограничивает суммарное время чтения расшифровки и запросов к модели.
+	// По умолчанию на всё отводится 2 минуты.
 	LLMTimeout time.Duration
 	// MaxBytes ограничивает размер оригинала. По умолчанию 256 МиБ.
 	MaxBytes int64
-	// TempDir должен вмещать по одному файлу на каждую одновременную загрузку.
+	// В TempDir должно хватить места для всех одновременно загружаемых файлов.
 	TempDir string
 }
 
-// RecordingService управляет записями встреч.
+// RecordingService принимает записи и ставит в очередь задачи на расшифровку и выжимку.
 type RecordingService struct {
 	config RecordingConfig
 }
 
-// NewRecordingService создаёт сервис для работы с записями встреч.
+// NewRecordingService требует Files и Metadata. Очередь нужна, если задан Speech или LLM.
 func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	if config.Files == nil || config.Metadata == nil {
 		return nil, errors.New("file and metadata stores are required")
@@ -73,7 +74,8 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	return &RecordingService{config: config}, nil
 }
 
-// AcceptRecording сохраняет оригинал и возвращает ID встречи.
+// AcceptRecording сохраняет запись без запуска обработки. Повторная загрузка
+// того же файла с тем же ключом вернёт прежний ID встречи.
 func (s *RecordingService) AcceptRecording(ctx context.Context, deliveryKey string, src io.Reader) (int64, error) {
 	if strings.TrimSpace(deliveryKey) == "" || src == nil {
 		return 0, errors.New("delivery key and recording stream are required")
@@ -111,7 +113,7 @@ func (s *RecordingService) AcceptRecording(ctx context.Context, deliveryKey stri
 	return id, nil
 }
 
-// OpenRecording открывает оригинал встречи по её ID.
+// OpenRecording открывает исходную запись. Поток закрывает вызывающий код.
 func (s *RecordingService) OpenRecording(ctx context.Context, meetingID int64) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -143,7 +145,8 @@ func copyRecording(ctx context.Context, src io.Reader, dst io.Writer, limit int6
 	return size, digest, ctx.Err()
 }
 
-// Отмена проверяется между чтениями. Блокирующий сетевой источник открывает клиент с тем же контекстом.
+// Отмену проверяем между вызовами Read. Пока Read заблокирован,
+// на отмену должен реагировать сам источник данных.
 type recordingReader struct {
 	ctx context.Context
 	src io.Reader

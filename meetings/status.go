@@ -11,25 +11,25 @@ import (
 type MeetingState string
 
 const (
-	// StateNotStarted означает, что задачу для этой операции ещё не создали.
+	// Сразу после загрузки у встречи статус uploaded, а у обеих операций — not_started.
 	StateNotStarted MeetingState = "not_started"
-	// StateUploaded означает, что запись загружена и задачи обработки ещё нет.
-	StateUploaded MeetingState = "uploaded"
-	// StateCreated означает, что задача ожидает обработки.
-	StateCreated MeetingState = "created"
-	// StateProcessing означает, что обработчик приступил к задаче.
+	StateUploaded   MeetingState = "uploaded"
+
+	// Задача остаётся в created, пока воркер не заберёт её из очереди.
+	StateCreated    MeetingState = "created"
 	StateProcessing MeetingState = "processing"
-	// StateTranscribed означает, что расшифровка сохранена.
+
+	// У каждой операции свой статус готовности. Встреча получает completed,
+	// когда сохранены оба текста.
 	StateTranscribed MeetingState = "transcribed"
-	// StateSummarized означает, что краткая выжимка сохранена.
-	StateSummarized MeetingState = "summarized"
-	// StateCompleted означает, что готовы и расшифровка, и выжимка.
-	StateCompleted MeetingState = "completed"
-	// StateFailed означает, что обработка завершилась ошибкой.
+	StateSummarized  MeetingState = "summarized"
+	StateCompleted   MeetingState = "completed"
+
+	// Ошибка любой из операций переводит всю встречу в failed.
 	StateFailed MeetingState = "failed"
 )
 
-// OperationStatus описывает текущую задачу расшифровки или выжимки.
+// OperationStatus описывает одну операцию. Пока её не запускали, TaskID равен нулю.
 type OperationStatus struct {
 	TaskID int64
 	State  MeetingState
@@ -38,12 +38,12 @@ type OperationStatus struct {
 	ErrorMessage   string
 }
 
-// MeetingStatus описывает состояние обработки встречи.
+// MeetingStatus содержит общий статус встречи и подробности по каждой операции.
 type MeetingStatus struct {
 	MeetingID int64
 	State     MeetingState
 	CreatedAt time.Time
-	// Последнее известное изменение задач, а до их создания — время загрузки.
+	// Последняя известная смена статуса любой из задач. Пока задач нет — время загрузки.
 	StateChangedAt time.Time
 	// Причина последней ошибки среди задач в состоянии failed.
 	ErrorMessage  string
@@ -51,7 +51,7 @@ type MeetingStatus struct {
 	Summary       OperationStatus
 }
 
-// Status возвращает текущий статус встречи по её ID.
+// Status возвращает состояние встречи, даже если обработку ещё не запускали.
 func (s *RecordingService) Status(ctx context.Context, meetingID int64) (MeetingStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return MeetingStatus{}, err

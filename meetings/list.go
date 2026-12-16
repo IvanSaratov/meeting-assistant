@@ -13,7 +13,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-// MeetingListItem содержит статус и начало выжимки или расшифровки.
+// MeetingListItem содержит статус встречи и начало выжимки или расшифровки.
 type MeetingListItem struct {
 	MeetingStatus
 	Description string
@@ -60,7 +60,7 @@ func (s *RecordingService) description(ctx context.Context, record storage.Statu
 	return descriptionLine(recordingReader{ctx, file})
 }
 
-// Ограничиваем длину после свёртки пробелов и переводов строк.
+// Несколько пробелов и переносов подряд считаем за один пробел.
 func descriptionLine(src io.Reader) (string, error) {
 	const limit = 160
 	reader := bufio.NewReaderSize(src, (limit+1)*utf8.UTFMax)

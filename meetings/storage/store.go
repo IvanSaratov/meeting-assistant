@@ -9,13 +9,13 @@ import (
 )
 
 var (
-	// ErrFileConflict означает, что ключ уже занят другим содержимым.
+	// ErrFileConflict — под тем же ключом уже хранится другой файл.
 	ErrFileConflict = errors.New("delivery key already refers to a different file")
-	// ErrFileNotFound означает, что файл по этому ключу отсутствует.
+	// ErrFileNotFound — по этому ключу нет файла.
 	ErrFileNotFound = errors.New("file not found")
 )
 
-// FileKey адресует оригинал записи, расшифровку или выжимку.
+// FileKey — ключ оригинала записи, расшифровки или выжимки.
 type FileKey [sha256.Size]byte
 
 // String возвращает шестнадцатеричное представление ключа.
@@ -23,10 +23,11 @@ func (k FileKey) String() string { return hex.EncodeToString(k[:]) }
 
 // FileStore хранит неизменяемые файлы встречи.
 type FileStore interface {
-	// Put получает поток с позиции 0, проверенный размер и SHA-256.
+	// Put ожидает, что src перемотан в начало, а размер и SHA-256 уже известны.
+	// Если под тем же ключом лежат другие данные, вернёт ErrFileConflict.
 	Put(ctx context.Context, key FileKey, src io.ReadSeeker, size int64, digest [sha256.Size]byte) error
-	// Check проверяет наличие файла без чтения содержимого. Если файла нет, возвращает ErrFileNotFound.
+	// Check возвращает ErrFileNotFound, если файла нет. Содержимое не читает.
 	Check(ctx context.Context, key FileKey) error
-	// Open открывает файл для чтения или возвращает ErrFileNotFound.
+	// Open возвращает поток для чтения или ErrFileNotFound. Поток нужно закрыть.
 	Open(ctx context.Context, key FileKey) (io.ReadCloser, error)
 }

@@ -34,7 +34,7 @@ func Transcribe(ctx context.Context, recording io.Reader, binary string, args ..
 		return "", fmt.Errorf("read recording: %w", input.err)
 	}
 	if err != nil {
-		// Оба клиента используют коды whisper-cli для ошибок запуска и формата.
+		// Коды 3 и 11 в скрипте GigaAM выбраны для совместимости с whisper-cli.
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() == 3 {
 			return "", fmt.Errorf("%w: %w", speech.ErrUnavailable, err)
 		}
@@ -65,7 +65,7 @@ func (in *audioInput) Read(p []byte) (int, error) {
 	if in.err == nil {
 		n, err := in.src.Read(p)
 		in.err = err
-		// При данных вместе с EOF ждём, пока последняя порция уйдёт в stdin.
+		// Откладываем EOF до следующего чтения, чтобы успеть передать последние байты в stdin.
 		if n > 0 {
 			return n, nil
 		}

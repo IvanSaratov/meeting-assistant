@@ -1,12 +1,12 @@
 -- +goose Up
--- Сведения об оригинале, если аудио хранится в PostgreSQL.
+-- В режиме FILE_STORE=postgres здесь хранятся сведения об аудио и текстах.
 CREATE TABLE recording_originals (
     original_key bytea PRIMARY KEY CHECK (octet_length(original_key) = 32),
     sha256 bytea NOT NULL CHECK (octet_length(sha256) = 32),
     size_bytes bigint NOT NULL CHECK (size_bytes >= 0)
 );
 
--- Читаем аудио по частям, чтобы не загружать весь файл в память.
+-- Читаем файл по частям, чтобы не держать его целиком в памяти.
 CREATE TABLE recording_original_chunks (
     original_key bytea NOT NULL REFERENCES recording_originals ON DELETE CASCADE,
     part bigint NOT NULL CHECK (part >= 0),
@@ -16,7 +16,7 @@ CREATE TABLE recording_original_chunks (
 
 CREATE TABLE meetings (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- Оригинал может лежать на диске или в другом месте, поэтому внешнего ключа нет.
+    -- Внешнего ключа на recording_originals нет, поскольку файл может лежать на диске или в S3.
     original_key bytea NOT NULL UNIQUE CHECK (octet_length(original_key) = 32),
     sha256 bytea NOT NULL CHECK (octet_length(sha256) = 32),
     size_bytes bigint NOT NULL CHECK (size_bytes > 0),
@@ -24,7 +24,7 @@ CREATE TABLE meetings (
 );
 CREATE INDEX meetings_created_idx ON meetings (created_at DESC, id DESC);
 
--- Для каждой операции храним одну текущую задачу встречи.
+-- При повторе операции используем ту же строку и сохраняем ID задачи.
 CREATE TABLE processing_tasks (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     meeting_id bigint NOT NULL REFERENCES meetings,

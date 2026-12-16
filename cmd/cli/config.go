@@ -26,7 +26,7 @@ func (c *client) addSettings(root *cli.Command) {
 		}
 		return sources
 	}
-	// Выбираем формат до разбора аргументов, проверяем настройки после флагов.
+	// Формат вывода нужен уже для ошибок разбора флагов.
 	jsonSource := source("MEETINGS_JSON")
 	raw, hasJSON := jsonSource.Lookup()
 	jsonDefault, jsonErr := strconv.ParseBool(raw)

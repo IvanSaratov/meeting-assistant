@@ -15,7 +15,7 @@ func TestDefaultRecordingLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Проверяем лимит без записи двухчасового WAV на диск в каждом тестовом прогоне.
+	// 44 байта заголовка WAV и два часа монофонического PCM (16 кГц, 16 бит).
 	const wavBytes = 44 + 2*60*60*16000*2
 	if limit := service.config.MaxBytes; limit < wavBytes || limit > 256<<20 {
 		t.Fatalf("recording limit %d bytes, want room for a two-hour WAV within 256 MiB", limit)

@@ -45,7 +45,7 @@ func (files memoryFiles) Open(ctx context.Context, key storage.FileKey) (io.Read
 	return io.NopCloser(bytes.NewReader(files[key])), nil
 }
 
-// Имитирует потерю ответа на регистрацию до или после фиксации встречи.
+// Если ответ потерялся, клиент не знает, успела ли БД сохранить встречу.
 type registrationProbe struct {
 	storage.MetadataStore
 	calls                 int

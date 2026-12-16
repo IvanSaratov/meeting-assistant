@@ -53,9 +53,10 @@ button.onclick = async () => {
       duration.textContent = 'Загрузка…'
       const response = await fetch(download.href, { signal: controller.signal, redirect: 'error' })
       if (!response.ok) return playbackFailed()
-      // Оригинал отдаётся как поток без MIME-типа аудио и без поддержки Range.
+      // Сервер не поддерживает Range. Для перемотки загружаем запись целиком.
       const file = await response.blob()
       if (controller.signal.aborted) return
+      // slice(0) убирает application/octet-stream, чтобы браузер сам определил формат.
       audio.src = URL.createObjectURL(file.slice(0))
       button.disabled = false
     }

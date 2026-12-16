@@ -42,7 +42,8 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer file.Close()
 
-	// Оба запроса читают с начала одного открытого файла с тем же ключом.
+	// Сервер мог сохранить запись до обрыва связи. При повторе читаем
+	// файл с начала и отправляем тот же ключ.
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/meetings", io.NewSectionReader(file, 0, info.Size()))
 		if err != nil {

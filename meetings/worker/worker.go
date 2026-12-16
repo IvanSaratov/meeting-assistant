@@ -44,7 +44,7 @@ type TaskQueue interface {
 	// Для завершённой задачи возвращает ErrTaskCompleted или ErrTaskFailed.
 	Enqueue(ctx context.Context, meetingID int64, operation Operation) (int64, error)
 
-	// Retry возвращает в очередь задачу после сбоя указанной попытки.
+	// Retry возвращает задачу в очередь после сбоя. Номер попытки увеличит следующий Claim.
 	// Если состояние или попытка изменились, возвращает ErrTaskNotActive.
 	Retry(ctx context.Context, task Task) error
 

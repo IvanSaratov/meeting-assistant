@@ -9,17 +9,17 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
-// Config задаёт настройки пула одного воркера.
+// Config — параметры пула горутин.
 type Config struct {
-	// Concurrency задаёт общий лимит задач всех видов. По умолчанию одна задача.
+	// Concurrency ограничивает число одновременных задач всех видов. По умолчанию одна.
 	Concurrency int
-	// PollInterval задаёт паузу после пустого ответа очереди. По умолчанию одна секунда.
+	// PollInterval — пауза между опросами пустой очереди. По умолчанию секунда.
 	PollInterval time.Duration
 	// ShutdownTimeout даёт взятым задачам время на завершение. Ноль отменяет их сразу.
 	ShutdownTimeout time.Duration
 }
 
-// Worker обрабатывает задачи пулом горутин. Экземпляр создаётся через NewWorker.
+// Worker обрабатывает задачи в пуле горутин. Создавайте его через NewWorker.
 type Worker struct {
 	queue   worker.TaskQueue
 	handle  func(context.Context, worker.Task) error
@@ -29,10 +29,10 @@ type Worker struct {
 
 var _ worker.Worker = (*Worker)(nil)
 
-// NewWorker принимает очередь и обработчик. Каждая выданная задача передаётся
-// обработчику, даже если во время выдачи был отменён контекст.
-// Обработчик может вызываться параллельно. После сохранения результата или
-// причины сбоя он возвращает nil. Возвращённая ошибка останавливает пул.
+// NewWorker связывает очередь с обработчиком. Воркер вызывает handle для каждой
+// полученной задачи, даже если во время Claim отменили контекст.
+// Вызовы handle могут идти параллельно. После записи результата или причины сбоя
+// обработчик должен вернуть nil. Ошибка останавливает весь пул.
 func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task) error, cfg Config) (*Worker, error) {
 	if queue == nil || handle == nil {
 		return nil, errors.New("task queue and handler are required")
@@ -49,8 +49,8 @@ func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task)
 	return &Worker{queue: queue, handle: handle, config: cfg}, nil
 }
 
-// Run ждёт выхода всех исполнителей. При отмене сразу прекращает опрос очереди.
-// Ошибка очереди или обработчика останавливает весь пул без ожидания таймаута.
+// Run ждёт завершения всех обработчиков. Отмена ctx прекращает опрос очереди.
+// При ошибке очереди или обработчика Run сразу отменяет остальные задачи.
 func (w *Worker) Run(ctx context.Context) error {
 	if w == nil || w.queue == nil {
 		return errors.New("local worker is not configured")
@@ -72,7 +72,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	taskCtx, cancelTasks := context.WithCancelCause(taskParent)
 	defer cancelTasks(nil)
 
-	// Только один свободный исполнитель опрашивает очередь, в том числе когда она пуста.
+	// Горутины по очереди вызывают Claim, чтобы при пустой очереди
+	// на каждый интервал приходился один запрос от всего пула.
 	pollTurn := make(chan struct{}, 1)
 	pollTurn <- struct{}{}
 	var pool sync.WaitGroup

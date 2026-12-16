@@ -60,7 +60,7 @@ export async function request(path, options) {
   }
 }
 
-// Один выбор файла соответствует одной доставке, включая повтор после потери ответа.
+// Создаём ключ при выборе файла, чтобы при повторной отправке он остался прежним.
 export function delivery(file) {
   if (!file.size) throw new Error('Файл пуст. Выберите другую запись.')
   const key = Array.from(crypto.getRandomValues(new Uint8Array(16)),

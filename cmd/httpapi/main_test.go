@@ -321,7 +321,7 @@ func TestRunStartsWorkerAfterRecovery(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
 	mock.ExpectQuery("UPDATE processing_tasks").WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}))
-	// Первый запрос воркера к очереди завершается ошибкой.
+	// Прерываем первый Claim, чтобы тест завершился сразу после запуска воркера.
 	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
 	mock.ExpectClose()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

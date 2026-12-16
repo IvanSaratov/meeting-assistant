@@ -66,7 +66,7 @@ func TestTranscribeRejectsEarlyExit(t *testing.T) {
 }
 
 func TestCancellation(t *testing.T) {
-	// Дочерний процесс, как и FFmpeg, запущен отдельно от клиента.
+	// sleep играет роль FFmpeg. При отмене он должен завершиться вместе с клиентом.
 	binary := testBinary(t, "echo partial; sleep 3 & wait")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

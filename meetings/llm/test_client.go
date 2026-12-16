@@ -7,10 +7,10 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/internal/testmeeting"
 )
 
-// ErrUnknownTranscript означает, что тестовый клиент не узнал расшифровку.
+// ErrUnknownTranscript возвращается при любом отличии от образца, включая пробелы.
 var ErrUnknownTranscript = errors.New("unknown test transcript")
 
-// TestClient возвращает подготовленную выжимку только для контрольной встречи.
+// TestClient выдаёт готовую выжимку для расшифровки из speech.TestClient.
 type TestClient struct{}
 
 func (TestClient) Summarize(ctx context.Context, transcript string) (string, error) {
