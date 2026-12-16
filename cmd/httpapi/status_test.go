@@ -39,7 +39,7 @@ func TestMeetingListAndStatus(t *testing.T) {
 		MeetingID: 42, State: meetings.StateFailed, CreatedAt: created, StateChangedAt: changed,
 		ErrorMessage:  "Сбой выжимки",
 		Transcription: meetings.OperationStatus{State: meetings.StateTranscribed},
-		Summary:       meetings.OperationStatus{State: meetings.StateFailed, StateChangedAt: changed, ErrorMessage: "Сбой выжимки"},
+		Summary:       meetings.OperationStatus{TaskID: 21, State: meetings.StateFailed, StateChangedAt: changed, ErrorMessage: "Сбой выжимки"},
 	}
 	h := handlers{recordings: recordingStub{
 		list: func(context.Context) ([]meetings.MeetingListItem, error) {
@@ -55,10 +55,19 @@ func TestMeetingListAndStatus(t *testing.T) {
 	const fields = `"meeting_id":42,"state":"failed","created_at":"2026-01-01T10:00:00Z",
 		"state_changed_at":"2026-01-01T11:00:00Z","error_message":"Сбой выжимки",
 		"transcription":{"state":"transcribed","state_changed_at":null},
-		"summary":{"state":"failed","state_changed_at":"2026-01-01T11:00:00Z","error_message":"Сбой выжимки"}`
+		"summary":{"task_id":21,"state":"failed","state_changed_at":"2026-01-01T11:00:00Z","error_message":"Сбой выжимки"}`
 	checkJSON(t, requestAPI(h, "GET", "/meetings"), 200, `[{`+fields+`,"description":"Договорились о сроках"}]`)
 	checkJSON(t, requestAPI(h, "GET", "/meetings/42/status"), 200, "{"+fields+"}")
 	checkJSON(t, requestAPI(h, "GET", "/meetings/1/status"), 404, `{"error":"meeting_not_found"}`)
+
+	status.State, status.ErrorMessage = meetings.StateProcessing, ""
+	status.Transcription.TaskID = 17
+	status.Summary = meetings.OperationStatus{TaskID: 21, State: meetings.StateProcessing, StateChangedAt: changed}
+	checkJSON(t, requestAPI(h, "GET", "/meetings/42/status"), 200, `{
+		"meeting_id":42,"state":"processing","created_at":"2026-01-01T10:00:00Z",
+		"state_changed_at":"2026-01-01T11:00:00Z",
+		"transcription":{"task_id":17,"state":"transcribed","state_changed_at":null},
+		"summary":{"task_id":21,"state":"processing","state_changed_at":"2026-01-01T11:00:00Z"}}`)
 }
 
 func TestMeetingListEmptyAndErrors(t *testing.T) {

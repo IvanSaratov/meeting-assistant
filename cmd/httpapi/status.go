@@ -8,6 +8,7 @@ import (
 )
 
 type operationResponse struct {
+	TaskID         int64                 `json:"task_id,omitempty"`
 	State          meetings.MeetingState `json:"state"`
 	StateChangedAt *time.Time            `json:"state_changed_at"`
 	ErrorMessage   string                `json:"error_message,omitempty"`
@@ -33,7 +34,7 @@ func changedAt(t time.Time) *time.Time {
 
 func statusResponse(s meetings.MeetingStatus) meetingResponse {
 	operation := func(op meetings.OperationStatus) operationResponse {
-		return operationResponse{State: op.State, StateChangedAt: changedAt(op.StateChangedAt), ErrorMessage: op.ErrorMessage}
+		return operationResponse{TaskID: op.TaskID, State: op.State, StateChangedAt: changedAt(op.StateChangedAt), ErrorMessage: op.ErrorMessage}
 	}
 	return meetingResponse{
 		MeetingID: s.MeetingID, State: s.State, CreatedAt: s.CreatedAt,

@@ -31,7 +31,8 @@ const (
 
 // OperationStatus описывает текущую задачу расшифровки или выжимки.
 type OperationStatus struct {
-	State MeetingState
+	TaskID int64
+	State  MeetingState
 	// У старых задач дата перехода может быть неизвестна.
 	StateChangedAt time.Time
 	ErrorMessage   string
@@ -101,7 +102,7 @@ func operationStatus(record storage.OperationRecord) OperationStatus {
 	if record.State == "" {
 		return OperationStatus{State: StateNotStarted}
 	}
-	status := OperationStatus{State: MeetingState(record.State), StateChangedAt: record.StateChangedAt}
+	status := OperationStatus{TaskID: record.TaskID, State: MeetingState(record.State), StateChangedAt: record.StateChangedAt}
 	if status.State == StateFailed {
 		status.ErrorMessage = record.ErrorMessage
 		if status.ErrorMessage == "" {

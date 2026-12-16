@@ -18,8 +18,12 @@ const labels = {
 }
 
 export function statusLabel(meeting) {
-  if (meeting.summary?.state === 'processing') return 'Подготовка выжимки'
-  return labels[meeting.state] ?? 'Статус неизвестен'
+  const label = meeting.summary?.state === 'processing'
+    ? 'Подготовка выжимки'
+    : labels[meeting.state] ?? 'Статус неизвестен'
+  if (!['created', 'processing'].includes(meeting.state)) return label
+  const task = [meeting.transcription, meeting.summary].find(op => op?.state === meeting.state)
+  return task?.task_id ? label + ' · Задача №' + task.task_id : label
 }
 
 async function getResponse(path, options) {

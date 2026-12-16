@@ -45,8 +45,8 @@ func TestServiceStatus(t *testing.T) {
 		},
 		{
 			name:              "transcription queued",
-			transcription:     storage.OperationRecord{State: "created", StateChangedAt: first},
-			wantTranscription: meetings.OperationStatus{State: meetings.StateCreated, StateChangedAt: first},
+			transcription:     storage.OperationRecord{TaskID: 53, State: "created", StateChangedAt: first},
+			wantTranscription: meetings.OperationStatus{TaskID: 53, State: meetings.StateCreated, StateChangedAt: first},
 			wantSummary:       idle, wantState: meetings.StateCreated, wantChangedAt: first,
 		},
 		{

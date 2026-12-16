@@ -14,6 +14,7 @@ import (
 )
 
 type operation struct {
+	TaskID    int64      `json:"task_id"`
 	State     string     `json:"state"`
 	ChangedAt *time.Time `json:"state_changed_at"`
 	Message   string     `json:"error_message"`
@@ -47,6 +48,9 @@ func (c *client) status(ctx context.Context, cmd *cli.Command) error {
 	fmt.Fprintf(&out, "ID встречи: %d\nЗагружено: %s\n", id, m.CreatedAt.Local().Format(time.DateTime))
 	writeState := func(label string, op operation) {
 		fmt.Fprintf(&out, "%s: %s", label, op.State)
+		if op.TaskID != 0 {
+			fmt.Fprintf(&out, " · Задача №%d", op.TaskID)
+		}
 		if op.ChangedAt != nil {
 			fmt.Fprintf(&out, " (%s)", op.ChangedAt.Local().Format(time.DateTime))
 		}

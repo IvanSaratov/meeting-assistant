@@ -21,6 +21,12 @@ test('list distinguishes the two processing operations', () => {
   assert.equal(statusLabel({ state: 'processing', transcription: { state: 'processing' } }), 'Распознавание')
   assert.equal(statusLabel({ state: 'processing', summary: { state: 'processing' } }), 'Подготовка выжимки')
   assert.equal(statusLabel({ state: 'completed' }), 'Готово')
+  assert.equal(statusLabel({ state: 'created', transcription: { state: 'created', task_id: 12 } }), 'В очереди · Задача №12')
+  assert.equal(statusLabel({
+    state: 'processing',
+    transcription: { state: 'transcribed', task_id: 12 },
+    summary: { state: 'processing', task_id: 39 },
+  }), 'Подготовка выжимки · Задача №39')
 })
 
 test('server and network errors never appear as empty lists or raw responses', async t => {
