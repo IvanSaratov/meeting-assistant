@@ -101,6 +101,9 @@ func TestRetryCannotRepeatNewerFailure(t *testing.T) {
 	id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
 	insertCreatedTask(t, db, id, "transcribe")
 	first := claimTask(t, store)
+	if err := store.Retry(ctx, first); !errors.Is(err, worker.ErrTaskNotActive) {
+		t.Fatalf("retry during processing: got %v, want ErrTaskNotActive", err)
+	}
 	if err := store.FailTask(ctx, first, "first"); err != nil {
 		t.Fatal(err)
 	}

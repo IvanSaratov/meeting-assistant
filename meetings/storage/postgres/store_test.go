@@ -74,10 +74,13 @@ func TestRecordingRegistration(t *testing.T) {
 		Key: storage.FileKey{1}, Size: 1,
 	}
 	id := register(t, store, r)
-	changed := r
-	changed.SHA256[0]++
-	if _, err := store.Register(ctx, changed); !errors.Is(err, storage.ErrFileConflict) {
-		t.Fatalf("registering a different file with the same delivery key: got %v, want ErrFileConflict", err)
+	for _, changed := range []storage.RecordingRegistration{
+		{Key: r.Key, SHA256: [sha256.Size]byte{1}, Size: r.Size},
+		{Key: r.Key, SHA256: r.SHA256, Size: r.Size + 1},
+	} {
+		if got, err := store.Register(ctx, changed); got != 0 || !errors.Is(err, storage.ErrFileConflict) {
+			t.Fatalf("same key with size %d and digest %x returned %d, %v", changed.Size, changed.SHA256, got, err)
+		}
 	}
 	if key, err := store.FileKey(ctx, id); err != nil || key != r.Key {
 		t.Fatalf("file key lookup returned %v, %v", key, err)
