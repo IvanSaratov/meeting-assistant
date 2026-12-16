@@ -51,6 +51,9 @@ func TestLongTranscript(t *testing.T) {
 				case 2:
 					return chatAnswer("решение Б"), nil
 				case 3:
+					if !strings.Contains(body.Messages[0].Content, "Не переноси детали из одного поручения в другое") {
+						t.Fatal("expected separate commitments in the final summary instruction")
+					}
 					return chatAnswer("общий итог"), nil
 				default:
 					t.Fatal("unexpected request")
