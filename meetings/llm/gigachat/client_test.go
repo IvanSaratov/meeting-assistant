@@ -74,6 +74,7 @@ func TestSummarize(t *testing.T) {
 				!strings.Contains(body.Messages[0].Content, "до 60 слов") ||
 				!strings.Contains(body.Messages[0].Content, "Если договорённостей нет") ||
 				!strings.Contains(body.Messages[0].Content, "одним предложением") ||
+				!strings.Contains(body.Messages[0].Content, "явно названные условия вместе с их последствиями") ||
 				!strings.Contains(body.Messages[0].Content, "Не добавляй") ||
 				body.Messages[1].Role != "user" || body.Messages[1].Content != text {
 				t.Fatalf("unexpected chat request: %+v", body)
