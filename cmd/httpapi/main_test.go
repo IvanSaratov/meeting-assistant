@@ -187,19 +187,15 @@ func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
 
 func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
 	for _, fail := range []bool{false, true} {
-		open, mock := testPool(t)
-		db, err := open(context.Background(), postgres.Config{DSN: "host=test dbname=meetings"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		update := mock.ExpectQuery("UPDATE processing_tasks")
-		if fail {
-			update.WillReturnError(errors.New("private database details"))
-		} else {
-			update.WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(1, 2, "transcribe", 1))
-		}
+		called := false
 		app := application{
-			queue:          postgres.NewMetadataStore(db),
+			failInterruptedTasks: func(ctx context.Context) error {
+				called = true
+				if fail {
+					return errors.New("private database details")
+				}
+				return ctx.Err()
+			},
 			cleanupTimeout: time.Second,
 			worker: workerFunc(func(ctx context.Context) error {
 				<-ctx.Done()
@@ -209,8 +205,8 @@ func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
 		listener := testListener(t, "127.0.0.1:0")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		err = app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
-		if !fail && err != nil || fail && (err == nil || strings.Contains(err.Error(), "private")) {
+		err := app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
+		if !called || (err != nil) != fail || err != nil && strings.Contains(err.Error(), "private") {
 			t.Fatalf("failed update = %t, got %v", fail, err)
 		}
 	}
@@ -323,7 +319,7 @@ func TestRunCanceledBeforeRecovery(t *testing.T) {
 func TestRunStopsOnRecoveryFailure(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
-	mock.ExpectQuery("UPDATE processing_tasks").WillReturnError(errors.New("private database details"))
+	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
 	mock.ExpectClose()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -344,7 +340,10 @@ func TestRunStopsOnRecoveryFailure(t *testing.T) {
 func TestRunStartsWorkerAfterRecovery(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
+	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("UPDATE processing_tasks").WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}))
+	mock.ExpectCommit()
 	// Прерываем первый Claim, чтобы тест завершился сразу после запуска воркера.
 	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
 	mock.ExpectClose()

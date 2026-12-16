@@ -254,6 +254,40 @@ func TestOpenStopsAfterStandbyAndFallbackFail(t *testing.T) {
 	}
 }
 
+type stalledConn struct {
+	pqConn
+	socket net.Conn
+}
+
+func (c stalledConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	_, err := c.socket.Read(make([]byte, 1))
+	return nil, err
+}
+
+func (c stalledConn) IsValid() bool { return true }
+
+func TestRecoveryCancelsStalledBegin(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	conn := poolConn{pqConn: stalledConn{socket: client}, socket: client}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.BeginTx(ctx, driver.TxOptions{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || conn.IsValid() {
+			t.Fatalf("stalled BEGIN: error %v, connection valid %t", err, conn.IsValid())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("still waiting for a reply to BEGIN after deadline")
+	}
+}
+
 func TestPoolRecoversAfterCanceledQuery(t *testing.T) {
 	db := testDB(t)
 	db.SetMaxOpenConns(1)

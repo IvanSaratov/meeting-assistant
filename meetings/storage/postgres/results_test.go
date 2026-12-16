@@ -110,7 +110,7 @@ func (s lostCompletionReply) CompleteTask(ctx context.Context, task worker.Task,
 	return s.err
 }
 
-func TestCompleteTaskLostReply(t *testing.T) {
+func TestRecoveryKeepsCommittedResult(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	store := NewMetadataStore(db)
@@ -121,7 +121,7 @@ func TestCompleteTaskLostReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lost := errors.New("database response lost")
+	lost := storage.ErrDatabaseUnavailable
 	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
 		Files: files, Metadata: lostCompletionReply{store, lost},
 	})
@@ -131,6 +131,12 @@ func TestCompleteTaskLostReply(t *testing.T) {
 	const text = "Выжимка.\nПоследняя строка.\n"
 	if err := service.CompleteTask(ctx, task, text); !errors.Is(err, lost) {
 		t.Fatalf("got %v, want lost response", err)
+	}
+	if err := store.FailInterruptedTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if task, ok, err := store.Claim(ctx); err != nil || ok {
+		t.Fatalf("published result queued again: %+v, %v", task, err)
 	}
 	if err := store.FailTask(ctx, task, "timeout"); !errors.Is(err, worker.ErrTaskNotActive) {
 		t.Fatalf("late failure: got %v, want ErrTaskNotActive", err)

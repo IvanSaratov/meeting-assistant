@@ -9,6 +9,8 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 )
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
@@ -19,31 +21,52 @@ func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errNoDatabase
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return recoveryError(err)
+	}
+	defer tx.Rollback()
+
+	// При потере ответа на COMMIT выдача задачи ещё может завершаться.
+	// После ожидания блокировки отдельный UPDATE увидит её итог.
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE processing_tasks IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		return recoveryError(err)
+	}
 	const query = `UPDATE processing_tasks
 		SET state = 'failed', error_message = $1
 		WHERE state = 'processing'
 		RETURNING id, meeting_id, operation, attempt`
-	rows, err := s.db.QueryContext(ctx, query, "Обработка прервана")
+	rows, err := tx.QueryContext(ctx, query, "Обработка прервана")
 	if err != nil {
-		return databaseError("interrupt", err)
+		return recoveryError(err)
 	}
 	defer rows.Close()
 	var interrupted []worker.Task
 	for rows.Next() {
 		var task worker.Task
 		if err := rows.Scan(&task.ID, &task.MeetingID, &task.Operation, &task.Attempt); err != nil {
-			return databaseError("interrupt", err)
+			return recoveryError(err)
 		}
 		interrupted = append(interrupted, task)
 	}
-	// При ошибке UPDATE может откатиться после получения первых строк.
 	if err := rows.Err(); err != nil {
-		return databaseError("interrupt", err)
+		return recoveryError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return recoveryError(err)
 	}
 	for _, task := range interrupted {
 		taskChange(task, meetings.StateFailed, "interrupt", nil)
 	}
 	return nil
+}
+
+func recoveryError(err error) error {
+	// lock_timeout и statement_timeout могут сработать раньше таймаута сверки.
+	if pq.As(err, pqerror.LockNotAvailable, pqerror.QueryCanceled) != nil {
+		err = errors.Join(storage.ErrDatabaseUnavailable, err)
+	}
+	return databaseError("interrupt", err)
 }
 
 // Enqueue ставит операцию в очередь для существующей встречи.

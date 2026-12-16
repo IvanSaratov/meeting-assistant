@@ -48,9 +48,73 @@ func connect(ctx context.Context, cfg pq.Config) (driver.Conn, error) {
 		}
 		return nil, err
 	}
+	driverConn, ok := conn.(pqConn)
+	if !ok || d.socket == nil {
+		conn.Close()
+		return nil, errors.New("unsupported PostgreSQL driver connection")
+	}
+	socket := d.socket
 	// pq использует тот же Dialer для отмены запросов уже открытого соединения.
 	d.startup, d.socket, d.stop = nil, nil, nil
-	return conn, nil
+	return &poolConn{pqConn: driverConn, socket: socket}, nil
+}
+
+// Сохраняем дополнительные интерфейсы lib/pq, которые использует database/sql.
+type pqConn interface {
+	driver.Conn
+	driver.ConnBeginTx
+	driver.ConnPrepareContext
+	driver.ExecerContext
+	driver.QueryerContext
+	driver.NamedValueChecker
+	driver.Pinger
+	driver.SessionResetter
+	driver.Validator
+}
+
+type poolConn struct {
+	pqConn
+	socket  net.Conn
+	discard bool
+}
+
+func (c *poolConn) IsValid() bool {
+	return !c.discard && c.pqConn.IsValid()
+}
+
+func (c *poolConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	// lib/pq начинает следить за отменой только после ответа на BEGIN.
+	// Если сервер перестал отвечать, прерываем ожидание на самом сокете.
+	stop := context.AfterFunc(ctx, func() { c.socket.Close() })
+	finish := func() {
+		if !stop() {
+			c.discard = true
+		}
+	}
+	tx, err := c.pqConn.BeginTx(ctx, opts)
+	if err != nil {
+		finish()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return poolTx{tx, finish}, nil
+}
+
+type poolTx struct {
+	driver.Tx
+	finish func()
+}
+
+func (tx poolTx) Commit() error {
+	defer tx.finish()
+	return tx.Tx.Commit()
+}
+
+func (tx poolTx) Rollback() error {
+	defer tx.finish()
+	return tx.Tx.Rollback()
 }
 
 type startupDialer struct {

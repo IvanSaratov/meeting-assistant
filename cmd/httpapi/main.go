@@ -92,7 +92,7 @@ func run(
 		return errors.New("cannot listen on HTTP_ADDR")
 	}
 	// Пока порт занят, повторный запуск не должен прерывать активные задачи.
-	if err := app.queue.FailInterruptedTasks(ctx); err != nil {
+	if err := app.failInterruptedTasks(ctx); err != nil {
 		closeErr := listener.Close()
 		if ctx.Err() != nil {
 			return closeErr
@@ -104,11 +104,11 @@ func run(
 }
 
 type application struct {
-	recordings     *meetings.RecordingService
-	queue          *postgres.MetadataStore
-	worker         worker.Worker
-	cleanupTimeout time.Duration
-	pollIntervals  ui.PollIntervals
+	recordings           *meetings.RecordingService
+	failInterruptedTasks func(context.Context) error
+	worker               worker.Worker
+	cleanupTimeout       time.Duration
+	pollIntervals        ui.PollIntervals
 }
 
 func newApplication(db *sql.DB, cfg config, get func(string) string) (*application, error) {
@@ -129,7 +129,7 @@ func newApplication(db *sql.DB, cfg config, get func(string) string) (*applicati
 		return nil, err
 	}
 	return &application{
-		recordings: recordings, queue: store, worker: pool,
+		recordings: recordings, failInterruptedTasks: store.FailInterruptedTasks, worker: pool,
 		cleanupTimeout: cfg.cleanupTimeout, pollIntervals: cfg.pollIntervals,
 	}, nil
 }
@@ -246,7 +246,7 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 	ctx, stop := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() {
-		err := app.worker.Run(ctx)
+		err := app.runWorker(ctx)
 		if err != nil && errors.Is(err, ctx.Err()) {
 			err = nil
 		}
@@ -262,7 +262,7 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 		// Все обработчики вышли. В processing остались только прерванные задачи.
 		cleanup, cancel := context.WithTimeout(context.Background(), app.cleanupTimeout)
 		defer cancel()
-		if err := app.queue.FailInterruptedTasks(cleanup); err != nil {
+		if err := app.failInterruptedTasks(cleanup); err != nil {
 			return errors.Join(httpErr, errors.New("cannot mark interrupted tasks on shutdown"))
 		}
 	} else if workerErr != nil {
