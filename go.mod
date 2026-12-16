@@ -1,6 +1,6 @@
 module github.com/IvanSaratov/meeting-assistant
 
-go 1.22.0
+go 1.26
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
@@ -10,6 +10,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/lib/pq v1.12.3
+	github.com/urfave/cli/v3 v3.15.2
 )
 
 require (

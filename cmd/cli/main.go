@@ -1,0 +1,83 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/urfave/cli/v3"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+type client struct {
+	url        string
+	json       bool
+	jsonSource cli.ValueSourceChain
+	http       http.Client
+	out        io.Writer
+}
+
+type cliError struct {
+	Code    string `json:"error"`
+	Message string `json:"message"`
+}
+
+func (e *cliError) Error() string { return e.Message }
+
+func usage(message string) error {
+	return &cliError{Code: "usage", Message: message}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := &client{out: stdout}
+	flags, err := c.flags()
+	if err == nil {
+		cmd := &cli.Command{
+			Name: "meetings", Usage: "Записи встреч, расшифровки и выжимки",
+			Writer: stdout, ErrWriter: stderr, Flags: flags,
+			Before: c.configure,
+			OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+				return usage("Проверьте параметры команды. " + err.Error())
+			},
+			ExitErrHandler: func(context.Context, *cli.Command, error) {},
+			Action: func(_ context.Context, cmd *cli.Command) error {
+				if cmd.NArg() != 0 {
+					return usage(fmt.Sprintf("Неизвестная команда %q. Список команд — meetings --help.", cmd.Args().First()))
+				}
+				return cli.ShowRootCommandHelp(cmd)
+			},
+			Commands: []*cli.Command{
+				{Name: "list", Usage: "Показать список встреч", Action: c.list},
+			},
+		}
+		err = cmd.Run(ctx, args)
+	}
+	if err == nil {
+		return 0
+	}
+	var failure *cliError
+	if !errors.As(err, &failure) {
+		failure = &cliError{Code: "error", Message: err.Error()}
+	}
+	if c.json {
+		_ = json.NewEncoder(stderr).Encode(failure)
+	} else {
+		fmt.Fprintln(stderr, failure)
+	}
+	if failure.Code == "usage" {
+		return 2
+	}
+	return 1
+}
