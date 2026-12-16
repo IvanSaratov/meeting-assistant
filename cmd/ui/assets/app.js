@@ -1,3 +1,4 @@
+import './upload.js'
 import { request, selectedID, statusLabel } from './meetings.js'
 
 const $ = selector => document.querySelector(selector)
@@ -43,7 +44,9 @@ function showMeeting(meeting) {
   $('#description').textContent = meeting.description || meeting.error_message || ''
 }
 
-function notice(title, text) {
+function notice(title, text, empty = false) {
+  $('#first-upload').hidden = !empty
+  $('#retry-list').hidden = empty
   $('.workspace').hidden = true
   $('#notice').hidden = false
   $('#notice-title').textContent = title
@@ -58,7 +61,7 @@ async function loadList() {
     if (!Array.isArray(list)) throw new Error('Не удалось прочитать список встреч.')
     const id = selectedID(selection, list, mobile.matches)
     if (!list.length && id === null) {
-      notice('Встреч пока нет', 'Здесь появятся загруженные записи.')
+      notice('Встреч пока нет', 'Загрузите первую запись, чтобы получить расшифровку и выжимку встречи.', true)
       return
     }
     const selected = list.find(item => item.meeting_id === id)

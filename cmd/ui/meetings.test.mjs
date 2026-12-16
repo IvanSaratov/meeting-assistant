@@ -26,3 +26,34 @@ test('server and network errors never appear as empty lists or raw responses', a
   fetch.mock.mockImplementation(async () => { throw new TypeError('private') })
   await assert.rejects(request('/meetings'), /соединение/)
 })
+
+test('upload keeps the original bytes and key when retrying a lost response', async t => {
+  const { delivery } = await import('./assets/meetings.js')
+  const file = new File(['a'], 'x')
+  const upload = delivery(file)
+  const keys = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/meetings')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.body, file)
+    keys.push(options.headers['Idempotency-Key'])
+    if (keys.length === 1) throw new TypeError()
+    return Response.json({ meeting_id: 42 })
+  })
+  await assert.rejects(upload(), /соединение/)
+  assert.equal(await upload(), 42)
+  await delivery(file)()
+  assert.ok(keys[0])
+  assert.equal(keys[0], keys[1])
+  assert.notEqual(keys[0], keys[2])
+})
+
+test('upload explains local errors and server rejections', async t => {
+  const { delivery } = await import('./assets/meetings.js')
+  assert.throws(() => delivery(new File([], 'x')), /пуст/)
+  const upload = delivery(new File(['a'], 'x'))
+  t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 413 }))
+  await assert.rejects(upload(), /размер/i)
+  fetch.mock.mockImplementation(async () => Response.json({}))
+  await assert.rejects(upload(), /номер встречи/)
+})

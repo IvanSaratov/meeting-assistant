@@ -10,12 +10,15 @@
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="refresh" viewBox="0 0 24 24"><path d="M20.5 10A8.5 8.5 0 1 0 20 16M21 4v6h-6"/></symbol>
     <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
     <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4"/></symbol>
   </svg>
   <header><div class="bar">
     <a class="brand" href="/"><img src="/assets/mark.svg" alt="" width="36" height="36">Конспект</a>
+    <button type="button" class="upload"><svg><use href="#upload"/></svg>Загрузить запись</button>
   </div></header>
   <main>
     <noscript>Включите JavaScript, чтобы открыть встречи.</noscript>
@@ -30,6 +33,7 @@
       </svg>
       <h1 id="notice-title">Встреч пока нет</h1>
       <p id="notice-text"></p>
+      <button type="button" id="first-upload" class="upload" hidden><svg><use href="#upload"/></svg>Выбрать файл</button>
       <a href="/" id="all" class="secondary" hidden>Все встречи</a>
       <button id="retry-list" class="secondary" type="button">Обновить список</button>
     </section>
@@ -53,6 +57,26 @@
       </article>
     </div>
   </main>
+  <dialog id="upload-dialog" aria-labelledby="upload-title">
+    <form id="upload-form">
+      <div class="dialog-title">
+        <h2 id="upload-title">Загрузка записи</h2>
+        <button id="close-upload" type="button" class="icon-button" aria-label="Закрыть"><svg><use href="#close"/></svg></button>
+      </div>
+      <p>После загрузки вы сможете прослушать запись и запустить расшифровку.</p>
+      <label id="drop">
+        <svg><use href="#upload"/></svg>
+        <strong id="filename">Выберите файл</strong>
+        <span id="filesize">или перетащите его сюда</span>
+        <input type="file" id="file" aria-label="Выбрать файл">
+      </label>
+      <p role="alert" id="upload-error" hidden></p>
+      <div class="actions">
+        <button type="button" id="cancel-upload" class="secondary">Отмена</button>
+        <button id="send" disabled>Загрузить</button>
+      </div>
+    </form>
+  </dialog>
   <template id="row">
     <a class="row">
       <div><strong></strong><time></time></div>
