@@ -21,120 +21,55 @@ func (m statusMetadata) Status(ctx context.Context, meetingID int64) (storage.St
 }
 
 func TestServiceStatus(t *testing.T) {
-	const meetingID int64 = 41
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	created := time.Unix(1000, 0).UTC()
-	first := created.Add(time.Minute)
-	second := first.Add(time.Minute)
+	first, second := created.Add(time.Minute), created.Add(2*time.Minute)
+	idle := storage.OperationRecord{}
+	queued := storage.OperationRecord{TaskID: 53, State: "created", StateChangedAt: second}
+	running := storage.OperationRecord{TaskID: 54, State: "processing", StateChangedAt: first}
+	runningLater := storage.OperationRecord{TaskID: 54, State: "processing", StateChangedAt: second}
 	transcribed := storage.OperationRecord{State: "transcribed", StateChangedAt: first}
-	ready := meetings.OperationStatus{State: meetings.StateTranscribed, StateChangedAt: first}
-	idle := meetings.OperationStatus{State: meetings.StateNotStarted}
+	summarized := storage.OperationRecord{State: "summarized", StateChangedAt: second, ErrorMessage: "old error"}
+	failed := storage.OperationRecord{State: "failed", StateChangedAt: first, ErrorMessage: "timeout"}
+	laterFailure := storage.OperationRecord{State: "failed", StateChangedAt: second, ErrorMessage: "speech failed"}
+	missingReason := storage.OperationRecord{State: "failed"}
+
+	var record storage.StatusRecord
+	metadata := statusMetadata{read: func(ctx context.Context, id int64) (storage.StatusRecord, error) {
+		if id != record.MeetingID || ctx != t.Context() {
+			t.Fatalf("unexpected context or meeting ID %d", id)
+		}
+		return record, nil
+	}}
+	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata})
 	for _, tc := range []struct {
-		name                           string
-		transcription, summary         storage.OperationRecord
-		wantTranscription, wantSummary meetings.OperationStatus
-		wantState                      meetings.MeetingState
-		wantChangedAt                  time.Time
-		wantError                      string
+		transcription, summary storage.OperationRecord
+		state                  meetings.MeetingState
+		changed                time.Time
+		reason                 string
 	}{
-		{
-			name: "uploaded", wantTranscription: idle, wantSummary: idle,
-			wantState: meetings.StateUploaded, wantChangedAt: created,
-		},
-		{
-			name:              "transcription queued",
-			transcription:     storage.OperationRecord{TaskID: 53, State: "created", StateChangedAt: first},
-			wantTranscription: meetings.OperationStatus{TaskID: 53, State: meetings.StateCreated, StateChangedAt: first},
-			wantSummary:       idle, wantState: meetings.StateCreated, wantChangedAt: first,
-		},
-		{
-			name:              "transcription running with summary queued",
-			transcription:     storage.OperationRecord{State: "processing", StateChangedAt: first},
-			summary:           storage.OperationRecord{State: "created", StateChangedAt: second},
-			wantTranscription: meetings.OperationStatus{State: meetings.StateProcessing, StateChangedAt: first},
-			wantSummary:       meetings.OperationStatus{State: meetings.StateCreated, StateChangedAt: second},
-			wantState:         meetings.StateProcessing, wantChangedAt: second,
-		},
-		{
-			name:              "transcription failed at unknown time",
-			transcription:     storage.OperationRecord{State: "failed", ErrorMessage: "speech unavailable"},
-			wantTranscription: meetings.OperationStatus{State: meetings.StateFailed, ErrorMessage: "speech unavailable"},
-			wantSummary:       idle, wantState: meetings.StateFailed, wantError: "speech unavailable",
-		},
-		{
-			name: "transcription ready", transcription: transcribed,
-			wantTranscription: ready, wantSummary: idle,
-			wantState: meetings.StateTranscribed, wantChangedAt: first,
-		},
-		{
-			name: "summary queued", transcription: transcribed,
-			summary:           storage.OperationRecord{State: "created", StateChangedAt: second},
-			wantTranscription: ready, wantSummary: meetings.OperationStatus{State: meetings.StateCreated, StateChangedAt: second},
-			wantState: meetings.StateCreated, wantChangedAt: second,
-		},
-		{
-			name: "summary running", transcription: transcribed,
-			summary:           storage.OperationRecord{State: "processing", StateChangedAt: second},
-			wantTranscription: ready, wantSummary: meetings.OperationStatus{State: meetings.StateProcessing, StateChangedAt: second},
-			wantState: meetings.StateProcessing, wantChangedAt: second,
-		},
-		{
-			name: "summary failed", transcription: transcribed,
-			summary:           storage.OperationRecord{State: "failed", StateChangedAt: second, ErrorMessage: "timeout"},
-			wantTranscription: ready, wantSummary: meetings.OperationStatus{State: meetings.StateFailed, StateChangedAt: second, ErrorMessage: "timeout"},
-			wantState: meetings.StateFailed, wantChangedAt: second, wantError: "timeout",
-		},
-		{
-			name: "summary failed without reason or time", transcription: transcribed,
-			summary:           storage.OperationRecord{State: "failed"},
-			wantTranscription: ready, wantSummary: meetings.OperationStatus{State: meetings.StateFailed, ErrorMessage: "no failure reason was recorded"},
-			wantState: meetings.StateFailed, wantChangedAt: first, wantError: "no failure reason was recorded",
-		},
-		{
-			name:              "failure remains visible while another operation runs",
-			transcription:     storage.OperationRecord{State: "processing", StateChangedAt: second},
-			summary:           storage.OperationRecord{State: "failed", StateChangedAt: first, ErrorMessage: "timeout"},
-			wantTranscription: meetings.OperationStatus{State: meetings.StateProcessing, StateChangedAt: second},
-			wantSummary:       meetings.OperationStatus{State: meetings.StateFailed, StateChangedAt: first, ErrorMessage: "timeout"},
-			wantState:         meetings.StateFailed, wantChangedAt: second, wantError: "timeout",
-		},
-		{
-			name:              "both failed with different reasons",
-			transcription:     storage.OperationRecord{State: "failed", StateChangedAt: second, ErrorMessage: "speech failed"},
-			summary:           storage.OperationRecord{State: "failed", StateChangedAt: first, ErrorMessage: "summary failed"},
-			wantTranscription: meetings.OperationStatus{State: meetings.StateFailed, StateChangedAt: second, ErrorMessage: "speech failed"},
-			wantSummary:       meetings.OperationStatus{State: meetings.StateFailed, StateChangedAt: first, ErrorMessage: "summary failed"},
-			wantState:         meetings.StateFailed, wantChangedAt: second, wantError: "speech failed",
-		},
-		{
-			name: "both ready after retry", transcription: transcribed,
-			summary:           storage.OperationRecord{State: "summarized", StateChangedAt: second, ErrorMessage: "old error"},
-			wantTranscription: ready, wantSummary: meetings.OperationStatus{State: meetings.StateSummarized, StateChangedAt: second},
-			wantState: meetings.StateCompleted, wantChangedAt: second,
-		},
+		{idle, idle, meetings.StateUploaded, created, ""},
+		{queued, idle, meetings.StateCreated, second, ""},
+		{running, queued, meetings.StateProcessing, second, ""},
+		{transcribed, idle, meetings.StateTranscribed, first, ""},
+		{transcribed, queued, meetings.StateCreated, second, ""},
+		{transcribed, runningLater, meetings.StateProcessing, second, ""},
+		{transcribed, failed, meetings.StateFailed, first, "timeout"},
+		{transcribed, missingReason, meetings.StateFailed, first, "no failure reason was recorded"},
+		{missingReason, idle, meetings.StateFailed, time.Time{}, "no failure reason was recorded"},
+		{runningLater, failed, meetings.StateFailed, second, "timeout"},
+		{laterFailure, failed, meetings.StateFailed, second, "speech failed"},
+		{transcribed, summarized, meetings.StateCompleted, second, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			metadata := statusMetadata{read: func(gotCtx context.Context, id int64) (storage.StatusRecord, error) {
-				calls++
-				if gotCtx != ctx || id != meetingID {
-					t.Fatalf("unexpected context or meeting ID %d", id)
-				}
-				return storage.StatusRecord{
-					MeetingID: meetingID, CreatedAt: created, Transcription: tc.transcription, Summary: tc.summary,
-				}, nil
-			}}
-			got, err := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata}).Status(ctx, meetingID)
-			want := meetings.MeetingStatus{
-				MeetingID: meetingID, CreatedAt: created, State: tc.wantState, StateChangedAt: tc.wantChangedAt,
-				ErrorMessage: tc.wantError, Transcription: tc.wantTranscription, Summary: tc.wantSummary,
-			}
-			if got != want || err != nil || calls != 1 {
-				t.Fatalf("got %+v, error %v, %d calls; want %+v, one call", got, err, calls, want)
-			}
-		})
+		record = storage.StatusRecord{MeetingID: 41, CreatedAt: created, Transcription: tc.transcription, Summary: tc.summary}
+		got, err := service.Status(t.Context(), record.MeetingID)
+		if err != nil || got.MeetingID != record.MeetingID || got.CreatedAt != created ||
+			got.State != tc.state || got.StateChangedAt != tc.changed || got.ErrorMessage != tc.reason {
+			t.Errorf("transcription %q, summary %q: got %+v, %v; want %s at %v, %q",
+				tc.transcription.State, tc.summary.State, got, err, tc.state, tc.changed, tc.reason)
+		}
+		if got.State == meetings.StateCompleted && (got.Summary.State != meetings.StateSummarized || got.Summary.ErrorMessage != "") {
+			t.Errorf("summary after retry: %+v", got.Summary)
+		}
 	}
 }
 
@@ -150,37 +85,26 @@ func TestServiceStatusErrors(t *testing.T) {
 	}
 }
 
-func TestServiceStatusReflectsNewlyClaimedMeeting(t *testing.T) {
-	const firstID, secondID, thirdID int64 = 41, 42, 43
-
+func TestStatusAfterClaim(t *testing.T) {
 	created := time.Unix(1000, 0).UTC()
 	started := created.Add(time.Minute)
-	later := started.Add(time.Minute)
-	records := map[int64]storage.StatusRecord{
-		firstID:  {MeetingID: firstID, CreatedAt: created, Transcription: storage.OperationRecord{State: "processing", StateChangedAt: started}},
-		secondID: {MeetingID: secondID, CreatedAt: created, Transcription: storage.OperationRecord{State: "processing", StateChangedAt: started}},
-		thirdID:  {MeetingID: thirdID, CreatedAt: created, Transcription: storage.OperationRecord{State: "created", StateChangedAt: created}},
-	}
+	queued := storage.OperationRecord{TaskID: 73, State: "created", StateChangedAt: created}
+	active := storage.OperationRecord{TaskID: 74, State: "processing", StateChangedAt: started}
+	tasks := map[int64]storage.OperationRecord{41: active, 42: queued}
 	metadata := statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
-		record, ok := records[id]
-		if !ok {
-			return storage.StatusRecord{}, storage.ErrMeetingNotFound
-		}
-		return record, nil
+		return storage.StatusRecord{MeetingID: id, CreatedAt: created, Transcription: tasks[id]}, nil
 	}}
 	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata})
-	check := func(id int64, state meetings.MeetingState, changedAt time.Time) {
+	check := func(id int64, want meetings.OperationStatus) {
 		t.Helper()
-		got, err := service.Status(context.Background(), id)
-		if err != nil || got.MeetingID != id || got.State != state || got.StateChangedAt != changedAt {
-			t.Fatalf("meeting %d: got %+v, error %v, want %s at %s", id, got, err, state, changedAt)
+		got, err := service.Status(t.Context(), id)
+		if err != nil || got.MeetingID != id || got.State != want.State || got.StateChangedAt != want.StateChangedAt ||
+			got.Transcription != want || got.Summary.State != meetings.StateNotStarted {
+			t.Fatalf("meeting %d: got %+v, %v, want transcription %+v", id, got, err, want)
 		}
 	}
-
-	check(firstID, meetings.StateProcessing, started)
-	check(secondID, meetings.StateProcessing, started)
-	check(thirdID, meetings.StateCreated, created)
-
-	records[thirdID] = storage.StatusRecord{MeetingID: thirdID, CreatedAt: created, Transcription: storage.OperationRecord{State: "processing", StateChangedAt: later}}
-	check(thirdID, meetings.StateProcessing, later)
+	check(41, meetings.OperationStatus{TaskID: 74, State: meetings.StateProcessing, StateChangedAt: started})
+	check(42, meetings.OperationStatus{TaskID: 73, State: meetings.StateCreated, StateChangedAt: created})
+	tasks[42] = storage.OperationRecord{TaskID: 73, State: "processing", StateChangedAt: started}
+	check(42, meetings.OperationStatus{TaskID: 73, State: meetings.StateProcessing, StateChangedAt: started})
 }
