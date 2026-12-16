@@ -1,8 +1,6 @@
 package gigachat
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,71 +10,36 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 )
 
-func chatAnswer(text string) *http.Response {
-	return response(200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"`+text+`"}}]}`)
-}
-
 func TestLongTranscript(t *testing.T) {
-	text := "Начало. " + strings.Repeat("Обсуждение. ", 3500) + "Середина. " + strings.Repeat("Обсуждение. ", 3500) + "Конец."
+	discussion := strings.Repeat("Обсуждение. ", 3500)
+	first := discussion + "Решение А. "
+	second := "Перейдём к следующему вопросу. " + discussion + "Решение Б."
 	summary := strings.Repeat("поручение ", 90) + "конец"
 	for _, tc := range []struct {
 		name   string
 		failAt int
-		want   error
 	}{
-		{"success", 0, nil},
-		{"first part", 1, llm.ErrUnavailable},
-		{"second part", 2, llm.ErrUnavailable},
-		{"final summary", 3, llm.ErrUnavailable},
+		{"success", 0},
+		{"first part", 1},
+		{"second part", 2},
+		{"final summary", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var inputs []string
-			logins := 0
-			c := testClient(t, func(r *http.Request) (*http.Response, error) {
-				if r.URL.String() == tokenURL {
-					logins++
-					return response(200, token), nil
-				}
-				var body struct{ Messages []message }
-				if r.URL.String() != chatURL || r.Header.Get("Authorization") != "Bearer test-token" ||
-					json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) != 2 {
-					t.Fatal("expected authorized chat request")
-				}
-				inputs = append(inputs, body.Messages[1].Content)
-				if len(inputs) == tc.failAt {
-					return response(503, "private"), nil
-				}
-				switch len(inputs) {
-				case 1:
-					return chatAnswer("решение А"), nil
-				case 2:
-					return chatAnswer("решение Б"), nil
-				case 3:
-					if !strings.Contains(body.Messages[0].Content, "до 180 слов") {
-						t.Fatal("expected a larger word budget for the merged summary")
-					}
-					if !strings.Contains(body.Messages[0].Content, "Не переноси детали из одного поручения в другое") {
-						t.Fatal("expected separate commitments in the final summary instruction")
-					}
-					return chatAnswer(summary), nil
-				default:
-					t.Fatal("unexpected request")
-					return nil, nil
-				}
-			})
-			got, err := c.Summarize(context.Background(), text)
-			if !errors.Is(err, tc.want) || logins != 1 {
-				t.Fatalf("err=%v, logins=%d", err, logins)
+			steps := []chatStep{
+				{notesPrompt, first, chatAnswer("решение А")},
+				{notesPrompt, second, chatAnswer("решение Б")},
+				{mergePrompt, "решение А\n\nрешение Б", chatAnswer(summary)},
 			}
-			if tc.want != nil {
-				if got != "" || len(inputs) != tc.failAt {
-					t.Fatalf("got %q, chat requests %d", got, len(inputs))
-				}
-				return
+			want := summary
+			var wantErr error
+			if tc.failAt > 0 {
+				steps = steps[:tc.failAt]
+				steps[tc.failAt-1].reply = response(503, "private")
+				want, wantErr = "", llm.ErrUnavailable
 			}
-			if got != summary || len(inputs) != 3 || inputs[0]+inputs[1] != text || !strings.HasSuffix(inputs[0], ". ") ||
-				inputs[2] != "решение А\n\nрешение Б" {
-				t.Fatal("expected complete ordered parts and a single final summary")
+			got, err := runChat(t, first+second, steps...)
+			if got != want || !errors.Is(err, wantErr) {
+				t.Fatalf("got %q, %v; want %q, %v", got, err, want, wantErr)
 			}
 		})
 	}
@@ -87,50 +50,45 @@ func TestLongTranscriptRejectsInvalidInput(t *testing.T) {
 		t.Fatal("sent malformed transcript")
 		return nil, nil
 	})
-	if got, err := c.Summarize(context.Background(), strings.Repeat("\x80", 150000)); got != "" || !errors.Is(err, llm.ErrInvalidRequest) {
+	if got, err := c.Summarize(t.Context(), strings.Repeat("\x80", 150000)); got != "" || !errors.Is(err, llm.ErrInvalidRequest) {
 		t.Fatal("expected invalid input error")
 	}
 }
 
 func TestRejectsOversizedNotes(t *testing.T) {
-	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == tokenURL {
-			return response(200, token), nil
-		}
-		calls++
-		return chatAnswer(strings.Repeat("a", 60000)), nil
-	})
-	if got, err := c.Summarize(context.Background(), strings.Repeat("a", 300000)); got != "" || !errors.Is(err, llm.ErrInvalidRequest) || calls != 2 {
-		t.Fatalf("summary bytes %d, err=%v, calls %d", len(got), err, calls)
+	part := strings.Repeat("a", partBytes)
+	notes := strings.Repeat("b", partBytes/2)
+	got, err := runChat(t, strings.Repeat(part, 4),
+		chatStep{notesPrompt, part, chatAnswer(notes)},
+		chatStep{notesPrompt, part, chatAnswer(notes)},
+	)
+	if got != "" || !errors.Is(err, llm.ErrInvalidRequest) {
+		t.Fatalf("summary bytes %d, err=%v", len(got), err)
 	}
 }
 
 func TestTranscriptParts(t *testing.T) {
-	for _, text := range []string{
-		strings.Repeat("речь без пунктуации ", 50000),
-		strings.Repeat("реплика\n", 10000),
-		strings.Repeat("я", 80001),
-		strings.Repeat("🌳", 40001),
-		strings.Repeat("a", partBytes),
+	for _, tc := range []struct{ text, suffix string }{
+		{strings.Repeat("речь без пунктуации ", 50000), " "},
+		{strings.Repeat("реплика\n", 10000), "\n"},
+		{strings.Repeat("я", 80001), ""},
+		{strings.Repeat("🌳", 40001), ""},
+		{strings.Repeat("a", partBytes), ""},
 	} {
-		parts := transcriptParts(text)
-		if strings.Join(parts, "") != text {
+		parts := transcriptParts(tc.text)
+		if strings.Join(parts, "") != tc.text {
 			t.Fatal("lost part of the transcript")
+		}
+		if len(tc.text) == partBytes && len(parts) != 1 {
+			t.Fatal("split a transcript at the exact limit")
 		}
 		for _, part := range parts {
 			if len(part) == 0 || len(part) > partBytes || !utf8.ValidString(part) {
 				t.Fatalf("invalid part of size %d", len(part))
 			}
-			if strings.Contains(text, " ") && !strings.HasSuffix(part, " ") {
-				t.Fatal("split inside a word")
+			if !strings.HasSuffix(part, tc.suffix) {
+				t.Fatalf("expected a split after %q", tc.suffix)
 			}
-			if strings.Contains(text, "\n") && !strings.HasSuffix(part, "\n") {
-				t.Fatal("split inside a line")
-			}
-		}
-		if len(text) == partBytes && len(parts) != 1 {
-			t.Fatal("split a transcript at the exact limit")
 		}
 	}
 }
