@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -25,13 +26,13 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
 		return nil
 	}
-	// Для сохранения ошибки после таймаута нужен исходный контекст воркера.
-	processCtx := ctx
-	if task.Operation == worker.OperationTranscribe {
-		var cancel context.CancelFunc
-		processCtx, cancel = context.WithTimeout(ctx, s.config.SpeechTimeout)
-		defer cancel()
+	timeout := s.config.SpeechTimeout
+	if task.Operation == worker.OperationSummarize {
+		timeout = s.config.LLMTimeout
 	}
+	// Для сохранения ошибки после таймаута нужен исходный контекст воркера.
+	processCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	text, processErr := s.processInput(processCtx, record, task.Operation)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -128,6 +129,20 @@ func failureReason(operation worker.Operation, err error) string {
 		return "В записи не удалось распознать речь"
 	}
 	if operation == worker.OperationSummarize {
+		switch {
+		case errors.Is(err, llm.ErrAccessDenied):
+			return "Нет доступа к языковой модели"
+		case errors.Is(err, llm.ErrQuotaExceeded):
+			return "Исчерпан лимит токенов языковой модели"
+		case errors.Is(err, llm.ErrRateLimited):
+			return "Слишком много запросов к языковой модели"
+		case errors.Is(err, llm.ErrInvalidRequest):
+			return "Языковая модель отклонила запрос. Проверьте длину текста и настройки модели"
+		case errors.Is(err, llm.ErrUnavailable):
+			return "Языковая модель недоступна"
+		case errors.Is(err, llm.ErrInvalidResponse):
+			return "Языковая модель вернула некорректный ответ"
+		}
 		return "Не удалось составить выжимку"
 	}
 	return "Не удалось выполнить расшифровку"

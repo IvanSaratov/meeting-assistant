@@ -23,4 +23,7 @@ func TestDefaultRecordingLimits(t *testing.T) {
 	if timeout := service.config.SpeechTimeout; timeout != 30*time.Minute {
 		t.Fatalf("speech timeout %v, want 30 minutes", timeout)
 	}
+	if timeout := service.config.LLMTimeout; timeout != 2*time.Minute {
+		t.Fatalf("LLM timeout %v, want 2 minutes", timeout)
+	}
 }

@@ -173,6 +173,11 @@ func TestHandleSummary(t *testing.T) {
 
 func TestHandleSummaryFailure(t *testing.T) {
 	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
+	failed := func(err error) llm.Client {
+		return llmFunc(func(context.Context, string) (string, error) {
+			return "начало", fmt.Errorf("request token=secret: %w", err)
+		})
+	}
 	for _, tc := range []struct {
 		name   string
 		client llm.Client
@@ -182,9 +187,13 @@ func TestHandleSummaryFailure(t *testing.T) {
 		{"empty response", llmFunc(func(context.Context, string) (string, error) {
 			return " \n", nil
 		}), "Не удалось составить выжимку"},
-		{"partial response", llmFunc(func(context.Context, string) (string, error) {
-			return "начало", errors.New("request token=secret")
-		}), "Не удалось составить выжимку"},
+		{"partial response", failed(errors.New("internal")), "Не удалось составить выжимку"},
+		{"access denied", failed(llm.ErrAccessDenied), "Нет доступа к языковой модели"},
+		{"quota", failed(llm.ErrQuotaExceeded), "Исчерпан лимит токенов языковой модели"},
+		{"rate limit", failed(llm.ErrRateLimited), "Слишком много запросов к языковой модели"},
+		{"request rejected", failed(llm.ErrInvalidRequest), "Языковая модель отклонила запрос. Проверьте длину текста и настройки модели"},
+		{"unavailable", failed(llm.ErrUnavailable), "Языковая модель недоступна"},
+		{"invalid response", failed(llm.ErrInvalidResponse), "Языковая модель вернула некорректный ответ"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := &taskMetadata{current: task}
@@ -328,32 +337,47 @@ func (slowFiles) Open(ctx context.Context, _ storage.FileKey) (io.ReadCloser, er
 	return nil, ctx.Err()
 }
 
-func TestSpeechTimeout(t *testing.T) {
+func TestTaskTimeout(t *testing.T) {
 	if _, err := meetings.NewRecordingService(meetings.RecordingConfig{
 		Files: memoryFiles{}, Metadata: &taskMetadata{}, SpeechTimeout: -time.Second,
 	}); err == nil {
 		t.Fatal("negative speech timeout accepted")
 	}
+	if _, err := meetings.NewRecordingService(meetings.RecordingConfig{
+		Files: memoryFiles{}, Metadata: &taskMetadata{}, LLMTimeout: -time.Second,
+	}); err == nil {
+		t.Fatal("negative LLM timeout accepted")
+	}
 	for _, tc := range []struct {
 		name  string
+		op    worker.Operation
 		files storage.FileStore
 	}{
-		{"opening recording", slowFiles{}},
-		{"running recognition", memoryFiles{{1}: []byte("audio")}},
+		{"opening recording", worker.OperationTranscribe, slowFiles{}},
+		{"running recognition", worker.OperationTranscribe, memoryFiles{{1}: []byte("audio")}},
+		{"opening transcript", worker.OperationSummarize, slowFiles{}},
+		{"running summary", worker.OperationSummarize, memoryFiles{{2}: []byte("текст")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
+			task := worker.Task{ID: 73, MeetingID: 42, Operation: tc.op, Attempt: 1}
 			metadata := &taskMetadata{current: task}
-			client := speechFunc(func(ctx context.Context, _ io.Reader) (string, error) {
-				<-ctx.Done()
-				return "поздний ответ", nil
-			})
-			service := recordingService(t, meetings.RecordingConfig{
-				Files: tc.files, Metadata: metadata, Queue: startQueue{}, Speech: client,
-				SpeechTimeout: 20 * time.Millisecond,
-			})
+			cfg := meetings.RecordingConfig{Files: tc.files, Metadata: metadata, Queue: startQueue{}}
+			if tc.op == worker.OperationTranscribe {
+				cfg.SpeechTimeout = 20 * time.Millisecond
+				cfg.Speech = speechFunc(func(ctx context.Context, _ io.Reader) (string, error) {
+					<-ctx.Done()
+					return "поздний ответ", nil
+				})
+			} else {
+				cfg.LLMTimeout = 20 * time.Millisecond
+				cfg.LLM = llmFunc(func(ctx context.Context, _ string) (string, error) {
+					<-ctx.Done()
+					return "поздний ответ", nil
+				})
+			}
+			service := recordingService(t, cfg)
 			if err := service.HandleTask(ctx, task); err != nil {
 				t.Fatal(err)
 			}

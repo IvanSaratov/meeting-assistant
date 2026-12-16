@@ -30,6 +30,8 @@ type RecordingConfig struct {
 	LLM      llm.Client
 	// SpeechTimeout ограничивает чтение записи и распознавание. По умолчанию 30 минут.
 	SpeechTimeout time.Duration
+	// LLMTimeout ограничивает чтение расшифровки и составление выжимки. По умолчанию 2 минуты.
+	LLMTimeout time.Duration
 	// MaxBytes ограничивает размер оригинала. По умолчанию 256 МиБ.
 	MaxBytes int64
 	// TempDir должен вмещать по одному файлу на каждую одновременную загрузку.
@@ -55,12 +57,18 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	if config.SpeechTimeout < 0 {
 		return nil, errors.New("speech timeout must be non-negative")
 	}
+	if config.LLMTimeout < 0 {
+		return nil, errors.New("LLM timeout must be non-negative")
+	}
 	if config.MaxBytes == 0 {
 		// Два часа PCM 16 кГц, 16 бит, моно занимают около 220 МиБ.
 		config.MaxBytes = 256 << 20
 	}
 	if config.SpeechTimeout == 0 {
 		config.SpeechTimeout = 30 * time.Minute
+	}
+	if config.LLMTimeout == 0 {
+		config.LLMTimeout = 2 * time.Minute
 	}
 	return &RecordingService{config: config}, nil
 }
