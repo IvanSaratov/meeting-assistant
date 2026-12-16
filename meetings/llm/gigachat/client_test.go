@@ -72,6 +72,7 @@ func TestSummarize(t *testing.T) {
 				body.Temperature == nil || *body.Temperature != 0 ||
 				body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, "договорённост") ||
 				!strings.Contains(body.Messages[0].Content, "до 60 слов") ||
+				!strings.Contains(body.Messages[0].Content, "до 180 слов") ||
 				!strings.Contains(body.Messages[0].Content, "Если договорённостей нет") ||
 				!strings.Contains(body.Messages[0].Content, "одним предложением") ||
 				!strings.Contains(body.Messages[0].Content, "явно названные условия вместе с их последствиями") ||

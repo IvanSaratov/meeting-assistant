@@ -18,6 +18,7 @@ func chatAnswer(text string) *http.Response {
 
 func TestLongTranscript(t *testing.T) {
 	text := "Начало. " + strings.Repeat("Обсуждение. ", 3500) + "Середина. " + strings.Repeat("Обсуждение. ", 3500) + "Конец."
+	summary := strings.Repeat("поручение ", 90) + "конец"
 	for _, tc := range []struct {
 		name   string
 		failAt int
@@ -51,10 +52,13 @@ func TestLongTranscript(t *testing.T) {
 				case 2:
 					return chatAnswer("решение Б"), nil
 				case 3:
+					if !strings.Contains(body.Messages[0].Content, "до 180 слов") {
+						t.Fatal("expected a larger word budget for the merged summary")
+					}
 					if !strings.Contains(body.Messages[0].Content, "Не переноси детали из одного поручения в другое") {
 						t.Fatal("expected separate commitments in the final summary instruction")
 					}
-					return chatAnswer("общий итог"), nil
+					return chatAnswer(summary), nil
 				default:
 					t.Fatal("unexpected request")
 					return nil, nil
@@ -70,7 +74,7 @@ func TestLongTranscript(t *testing.T) {
 				}
 				return
 			}
-			if got != "общий итог" || len(inputs) != 3 || inputs[0]+inputs[1] != text || !strings.HasSuffix(inputs[0], ". ") ||
+			if got != summary || len(inputs) != 3 || inputs[0]+inputs[1] != text || !strings.HasSuffix(inputs[0], ". ") ||
 				inputs[2] != "решение А\n\nрешение Б" {
 				t.Fatal("expected complete ordered parts and a single final summary")
 			}
