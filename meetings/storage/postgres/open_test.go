@@ -69,41 +69,25 @@ func TestDriverConfig(t *testing.T) {
 	}
 }
 
-func TestOpenPoolReturnsReadyConnection(t *testing.T) {
-	conn := &stubConn{}
-	db, err := openPool(context.Background(), connectorFunc(func(ctx context.Context) (driver.Conn, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			return nil, errors.New("expected a connection deadline")
+func TestOpenPool(t *testing.T) {
+	for _, tc := range []struct{ limit, want int }{{0, 10}, {3, 3}} {
+		conn := &stubConn{}
+		db, err := openPool(t.Context(), connectorFunc(func(ctx context.Context) (driver.Conn, error) {
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
+				return nil, errors.New("missing or excessive connection timeout")
+			}
+			return conn, nil
+		}), time.Second, tc.limit)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return conn, nil
-	}), time.Second, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := db.Stats().Idle; got != 1 {
-		t.Errorf("got %d idle connections, want 1", got)
-	}
-	if got := db.Stats().MaxOpenConnections; got != 10 {
-		t.Errorf("default connection limit = %d, want 10", got)
-	}
-	if err := db.Close(); err != nil || !conn.closed {
-		t.Errorf("after Close: connection closed = %v, error = %v", conn.closed, err)
-	}
-}
-
-func TestOpenPoolLimits(t *testing.T) {
-	db, err := openPool(context.Background(), connectorFunc(func(ctx context.Context) (driver.Conn, error) {
-		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
-			t.Error("connection deadline exceeds the configured timeout")
+		stats := db.Stats()
+		if stats.Idle != 1 || stats.MaxOpenConnections != tc.want {
+			t.Errorf("limit %d: got %d idle and max %d, want 1 and %d", tc.limit, stats.Idle, stats.MaxOpenConnections, tc.want)
 		}
-		return &stubConn{}, nil
-	}), time.Second, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if got := db.Stats().MaxOpenConnections; got != 3 {
-		t.Errorf("connection limit = %d, want 3", got)
+		if err := db.Close(); err != nil || !conn.closed {
+			t.Errorf("after Close: connection closed = %v, error = %v", conn.closed, err)
+		}
 	}
 }
 

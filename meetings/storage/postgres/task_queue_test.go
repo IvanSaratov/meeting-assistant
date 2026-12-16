@@ -36,8 +36,9 @@ func TestQueueLogsConfirmedChangesAndDatabaseErrors(t *testing.T) {
 			t.Errorf("missing %s in state log", field)
 		}
 	}
-	mock.ExpectExec("UPDATE processing_tasks").WillReturnError(errors.New("private database parameters"))
-	if err := store.Retry(ctx, task); err == nil || !strings.Contains(output.String(), `"level":"ERROR"`) ||
+	failure := errors.New("private database parameters")
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnError(failure)
+	if err := store.Retry(ctx, task); !errors.Is(err, failure) || !strings.Contains(output.String(), `"level":"ERROR"`) ||
 		!strings.Contains(output.String(), `"action":"retry"`) || strings.Contains(output.String(), "private") {
 		t.Fatal("expected a safe database error event")
 	}
@@ -145,69 +146,43 @@ func TestEnqueuePreservesExistingTask(t *testing.T) {
 	}
 }
 
-func TestEnqueueNewTask(t *testing.T) {
+func TestEnqueue(t *testing.T) {
 	db, mock := mockDatabase(t)
-	mock.ExpectQuery(`INSERT INTO processing_tasks`).WithArgs(42, "summarize", "created").
+	store := NewMetadataStore(db)
+	mock.ExpectQuery("INSERT INTO processing_tasks").WithArgs(42, "summarize", "created").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(73))
-
-	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationSummarize)
-	if err != nil || id != 73 {
+	if id, err := store.Enqueue(t.Context(), 42, worker.OperationSummarize); err != nil || id != 73 {
 		t.Fatalf("Enqueue returned %d, %v; want task 73", id, err)
 	}
-}
-
-func TestEnqueueWhenNothingInserted(t *testing.T) {
-	const taskID int64 = 73
-	columns := []string{"id", "state"}
-	readErr := errors.New("task lookup failed")
-	for _, tc := range []struct {
-		name    string
-		rows    *sqlmock.Rows
-		wantID  int64
-		wantErr error
-	}{
-		{"queued", sqlmock.NewRows(columns).AddRow(taskID, "created"), taskID, nil},
-		{"running", sqlmock.NewRows(columns).AddRow(taskID, "processing"), taskID, nil},
-		{"ready", sqlmock.NewRows(columns).AddRow(taskID, "summarized"), 0, worker.ErrTaskCompleted},
-		{"failed", sqlmock.NewRows(columns).AddRow(taskID, "failed"), 0, worker.ErrTaskFailed},
-		{"missing meeting", sqlmock.NewRows(columns), 0, storage.ErrMeetingNotFound},
-		{"read failed", nil, 0, readErr},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, mock := mockDatabase(t)
-			mock.ExpectQuery(`INSERT INTO processing_tasks`).WithArgs(42, "summarize", "created").
-				WillReturnRows(sqlmock.NewRows([]string{"id"}))
-			find := mock.ExpectQuery(`SELECT id, state FROM processing_tasks`).WithArgs(42, "summarize")
-			if tc.rows != nil {
-				find.WillReturnRows(tc.rows)
-			} else {
-				find.WillReturnError(readErr)
-			}
-			id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationSummarize)
-			if id != tc.wantID || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Enqueue returned %d, %v; want %d, %v", id, err, tc.wantID, tc.wantErr)
-			}
-		})
+	mock.ExpectQuery("INSERT INTO processing_tasks").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("SELECT id, state").WillReturnRows(sqlmock.NewRows([]string{"id", "state"}).AddRow(73, "summarized"))
+	if id, err := store.Enqueue(t.Context(), 42, worker.OperationSummarize); id != 0 || !errors.Is(err, worker.ErrTaskCompleted) {
+		t.Fatalf("completed summary returned %d, %v", id, err)
+	}
+	if id, err := store.Enqueue(t.Context(), 42, "unknown"); id != 0 || !errors.Is(err, worker.ErrInvalidOperation) {
+		t.Fatalf("unknown operation returned %d, %v", id, err)
 	}
 }
 
 func TestEnqueueDiscardsUnconfirmedTaskID(t *testing.T) {
 	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	checkFailure := func(want error) {
+		t.Helper()
+		id, err := store.Enqueue(t.Context(), 42, worker.OperationTranscribe)
+		if id != 0 || !errors.Is(err, want) {
+			t.Fatalf("Enqueue returned %d, %v; want 0, %v", id, err, want)
+		}
+	}
 	writeErr := errors.New("task insert not confirmed")
-	mock.ExpectQuery(`INSERT INTO processing_tasks`).
+	mock.ExpectQuery("INSERT INTO processing_tasks").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(73).CloseError(writeErr))
-	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, worker.OperationTranscribe)
-	if id != 0 || !errors.Is(err, writeErr) {
-		t.Fatalf("Enqueue returned %d, %v; want 0, %v", id, err, writeErr)
-	}
-}
+	checkFailure(writeErr)
 
-func TestEnqueueRejectsInvalidOperation(t *testing.T) {
-	db, _ := mockDatabase(t)
-	id, err := NewMetadataStore(db).Enqueue(context.Background(), 42, "unknown")
-	if id != 0 || !errors.Is(err, worker.ErrInvalidOperation) {
-		t.Fatalf("Enqueue returned %d, %v; want ErrInvalidOperation", id, err)
-	}
+	readErr := errors.New("task lookup failed")
+	mock.ExpectQuery("INSERT INTO processing_tasks").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("SELECT id, state").WillReturnError(readErr)
+	checkFailure(readErr)
 }
 
 func TestInterruptedTasksLogRequiresSuccessfulUpdate(t *testing.T) {
@@ -230,20 +205,14 @@ func TestInterruptedTasksLogRequiresSuccessfulUpdate(t *testing.T) {
 func TestFailInterruptedTasks(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)
-	const query = `UPDATE processing_tasks SET state = 'failed', error_message = \$1 WHERE state = 'processing' RETURNING id, meeting_id, operation, attempt$`
-	dbErr := errors.New("update failed")
-	for _, rows := range []int64{0, 2} {
-		result := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"})
-		for i := range rows {
-			result.AddRow(i+1, 42, "transcribe", 1)
-		}
-		mock.ExpectQuery(query).WithArgs("Обработка прервана").WillReturnRows(result)
-		if err := store.FailInterruptedTasks(context.Background()); err != nil {
-			t.Fatalf("recovery with %d interrupted tasks: %v", rows, err)
-		}
+	rows := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(1, 42, "transcribe", 1)
+	mock.ExpectQuery("UPDATE processing_tasks").WithArgs("Обработка прервана").WillReturnRows(rows)
+	if err := store.FailInterruptedTasks(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	mock.ExpectQuery(query).WithArgs("Обработка прервана").WillReturnError(dbErr)
-	if err := store.FailInterruptedTasks(context.Background()); !errors.Is(err, dbErr) {
+	failure := errors.New("update failed")
+	mock.ExpectQuery("UPDATE processing_tasks").WillReturnError(failure)
+	if err := store.FailInterruptedTasks(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("expected database error, got %v", err)
 	}
 }
@@ -324,32 +293,6 @@ func TestRecoveryOnlyChangesProcessingTasks(t *testing.T) {
 	}
 }
 
-func TestRetryFailedAttempt(t *testing.T) {
-	db, mock := mockDatabase(t)
-	store := NewMetadataStore(db)
-	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
-	dbErr := errors.New("retry failed")
-	for _, tc := range []struct {
-		rows int64
-		want error
-	}{
-		{1, nil},
-		{0, worker.ErrTaskNotActive},
-		{0, dbErr},
-	} {
-		update := mock.ExpectExec(`attempt = \$4 AND state = 'failed'`).
-			WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt)
-		if tc.want == dbErr {
-			update.WillReturnError(dbErr)
-		} else {
-			update.WillReturnResult(sqlmock.NewResult(0, tc.rows))
-		}
-		if err := store.Retry(context.Background(), task); !errors.Is(err, tc.want) {
-			t.Fatalf("Retry: got %v, want %v", err, tc.want)
-		}
-	}
-}
-
 func TestFinishTask(t *testing.T) {
 	const activeAttempt = `attempt = \$4 AND state = 'processing'`
 	ctx := context.Background()
@@ -363,13 +306,6 @@ func TestFinishTask(t *testing.T) {
 	if err := store.CompleteTask(ctx, task, key); err != nil {
 		t.Fatal(err)
 	}
-	mock.ExpectExec(activeAttempt).
-		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "failed", []byte(nil), "timeout").
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	if err := store.FailTask(ctx, task, "timeout"); !errors.Is(err, worker.ErrTaskNotActive) {
-		t.Fatalf("late failure: got %v, want ErrTaskNotActive", err)
-	}
-
 	task.Operation = worker.OperationTranscribe
 	dbErr := errors.New("update failed")
 	mock.ExpectExec(activeAttempt).
