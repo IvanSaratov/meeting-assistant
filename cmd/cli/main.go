@@ -32,6 +32,7 @@ type client struct {
 type cliError struct {
 	Code    string `json:"error"`
 	Message string `json:"message"`
+	Key     string `json:"key,omitempty"`
 }
 
 func (e *cliError) Error() string { return e.Message }
@@ -60,6 +61,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			},
 			Commands: []*cli.Command{
 				{Name: "list", Usage: "Показать список встреч", Action: c.list},
+				{
+					Name: "load", ArgsUsage: "<path>", Usage: "Загрузить запись без запуска обработки",
+					Flags:  []cli.Flag{&cli.StringFlag{Name: "key", Usage: "Ключ для повторной отправки той же записи"}},
+					Action: c.load,
+				},
 			},
 		}
 		err = cmd.Run(ctx, args)
@@ -75,6 +81,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_ = json.NewEncoder(stderr).Encode(failure)
 	} else {
 		fmt.Fprintln(stderr, failure)
+		if failure.Key != "" {
+			fmt.Fprintf(stderr, "Ключ загрузки для --key: %s\n", failure.Key)
+		}
 	}
 	if failure.Code == "usage" {
 		return 2

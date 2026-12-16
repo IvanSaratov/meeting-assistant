@@ -25,6 +25,16 @@ func (c *client) send(req *http.Request) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if req.Header.Get("Idempotency-Key") != "" {
+			switch resp.StatusCode {
+			case http.StatusConflict:
+				return nil, &cliError{Code: "key_conflict", Message: "С этим ключом уже загружена другая запись."}
+			case http.StatusRequestEntityTooLarge:
+				return nil, &cliError{Code: "file_too_large", Message: "Размер записи превышает ограничение сервера."}
+			case http.StatusBadRequest:
+				return nil, &cliError{Code: "invalid_upload", Message: "Проверьте запись и ключ загрузки."}
+			}
+		}
 		return nil, &cliError{Code: "http_error", Message: fmt.Sprintf("Ошибка сервера HTTP %d.", resp.StatusCode)}
 	}
 	body, err := io.ReadAll(resp.Body)
