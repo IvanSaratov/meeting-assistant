@@ -45,6 +45,8 @@ services:
       - DATABASE_MAX_OPEN_CONNS
       - RECORDING_MAX_BYTES
       - RECORDING_TEMP_DIR
+      - WORKER_CONCURRENCY
+      - WORKER_POLL_INTERVAL
       - FILE_STORE
       - FILE_STORE_DIR=/var/lib/meetings
       - S3_BUCKET

@@ -11,9 +11,9 @@ import (
 
 // Config задаёт настройки пула одного воркера.
 type Config struct {
-	// Concurrency ограничивает число одновременно обрабатываемых встреч.
+	// Concurrency задаёт общий лимит задач всех видов. По умолчанию одна задача.
 	Concurrency int
-	// PollInterval задаёт паузу после пустого ответа очереди.
+	// PollInterval задаёт паузу после пустого ответа очереди. По умолчанию одна секунда.
 	PollInterval time.Duration
 }
 
@@ -38,11 +38,9 @@ func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task)
 	if cfg.Concurrency < 0 || cfg.PollInterval < 0 {
 		return nil, errors.New("concurrency and poll interval must be non-negative")
 	}
-	// По умолчанию
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = 1
 	}
-	// По умолчанию
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = time.Second
 	}

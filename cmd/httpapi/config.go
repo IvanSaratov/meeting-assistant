@@ -18,12 +18,14 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech/gigaam"
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech/whispercpp"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
 type config struct {
 	http       httpConfig
 	database   postgres.Config
 	recordings meetings.RecordingConfig
+	worker     local.Config
 }
 
 type httpConfig struct {
@@ -53,12 +55,20 @@ func loadConfig(get func(string) string) (config, error) {
 		return config{}, errors.New("DATABASE_URL is required")
 	}
 	cfg.database.Password = get("PGPASSWORD")
-	if value := get("DATABASE_MAX_OPEN_CONNS"); value != "" {
-		n, err := strconv.Atoi(value)
-		if err != nil || n <= 0 {
-			return config{}, errors.New("DATABASE_MAX_OPEN_CONNS must be a positive integer")
+	for _, setting := range []struct {
+		name string
+		dst  *int
+	}{
+		{"DATABASE_MAX_OPEN_CONNS", &cfg.database.MaxOpenConns},
+		{"WORKER_CONCURRENCY", &cfg.worker.Concurrency},
+	} {
+		if value := get(setting.name); value != "" {
+			n, err := strconv.Atoi(value)
+			if err != nil || n <= 0 {
+				return config{}, fmt.Errorf("%s must be a positive integer", setting.name)
+			}
+			*setting.dst = n
 		}
-		cfg.database.MaxOpenConns = n
 	}
 	cfg.http = httpConfig{addr: get("HTTP_ADDR"), headerTimeout: 5 * time.Second, shutdownTimeout: 5 * time.Second}
 	if cfg.http.addr == "" {
@@ -84,6 +94,7 @@ func loadConfig(get func(string) string) (config, error) {
 		{"HTTP_READ_HEADER_TIMEOUT", &cfg.http.headerTimeout},
 		{"HTTP_SHUTDOWN_TIMEOUT", &cfg.http.shutdownTimeout},
 		{"DATABASE_CONNECT_TIMEOUT", &cfg.database.ConnectTimeout},
+		{"WORKER_POLL_INTERVAL", &cfg.worker.PollInterval},
 		{"SPEECH_TIMEOUT", &cfg.recordings.SpeechTimeout},
 		{"LLM_TIMEOUT", &cfg.recordings.LLMTimeout},
 	} {

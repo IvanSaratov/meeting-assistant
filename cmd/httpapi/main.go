@@ -19,6 +19,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
 func main() {
@@ -48,7 +49,7 @@ func run(
 		return fmt.Errorf("open PostgreSQL using DATABASE_URL: %w", err)
 	}
 	defer db.Close()
-	recordings, err := newRecordingService(db, cfg.recordings, get)
+	app, err := newApplication(db, cfg, get)
 	if err != nil {
 		return err
 	}
@@ -57,19 +58,32 @@ func run(
 		return errors.New("cannot listen on HTTP_ADDR")
 	}
 	slog.Info("HTTP server listening", "addr", listener.Addr().String())
-	return serve(ctx, listener, handlers{recordings: recordings}, cfg.http)
+	return serve(ctx, listener, handlers{recordings: app.recordings}, cfg.http)
 }
 
-func newRecordingService(db *sql.DB, cfg meetings.RecordingConfig, get func(string) string) (*meetings.RecordingService, error) {
+type application struct {
+	recordings *meetings.RecordingService
+	worker     *local.Worker
+}
+
+func newApplication(db *sql.DB, cfg config, get func(string) string) (*application, error) {
 	files, err := newFileStore(db, get)
 	if err != nil {
 		return nil, err
 	}
 	store := postgres.NewMetadataStore(db)
-	cfg.Metadata = store
-	cfg.Queue = store
-	cfg.Files = files
-	return meetings.NewRecordingService(cfg)
+	cfg.recordings.Metadata = store
+	cfg.recordings.Queue = store
+	cfg.recordings.Files = files
+	recordings, err := meetings.NewRecordingService(cfg.recordings)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := local.NewWorker(store, recordings.HandleTask, cfg.worker)
+	if err != nil {
+		return nil, err
+	}
+	return &application{recordings: recordings, worker: pool}, nil
 }
 
 type handlers struct {

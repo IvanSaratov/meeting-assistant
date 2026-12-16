@@ -159,6 +159,15 @@ func TestWorkerDeliversBothOperationsForOneMeeting(t *testing.T) {
 }
 
 func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		checkWorkerCapacity(t, local.Config{}, 1)
+	})
+	t.Run("shared by both operations", func(t *testing.T) {
+		checkWorkerCapacity(t, local.Config{Concurrency: 2}, 2)
+	})
+}
+
+func checkWorkerCapacity(t *testing.T, cfg local.Config, limit int32) {
 	tasks := []worker.Task{
 		{ID: 1, MeetingID: 10, Operation: worker.OperationTranscribe},
 		{ID: 2, MeetingID: 20, Operation: worker.OperationSummarize},
@@ -170,7 +179,7 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 		if n > int32(len(tasks)) {
 			return worker.Task{}, false, nil
 		}
-		if n-finished.Load() > 2 {
+		if n-finished.Load() > limit {
 			t.Error("worker claimed a task while all handlers were busy")
 		}
 		return tasks[n-1], true, nil
@@ -187,19 +196,21 @@ func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	cancel, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
-	first, second := receive(t, started), receive(t, started)
-	if first.MeetingID > second.MeetingID {
-		first, second = second, first
+	cancel, done := startWorker(t, queue, handle, cfg)
+	active := make(map[worker.Task]bool)
+	for range limit {
+		active[receive(t, started)] = true
 	}
-	if first != tasks[0] || second != tasks[1] {
-		t.Fatalf("unexpected first tasks: %+v, %+v", first, second)
+	for _, task := range tasks[:limit] {
+		if !active[task] {
+			t.Fatalf("expected task %+v among active tasks %v", task, active)
+		}
 	}
-	if n := claims.Load(); n != 2 {
-		t.Fatalf("queue polled %d times with both handlers busy, want 2", n)
+	if n := claims.Load(); n != limit {
+		t.Fatalf("queue polled %d times with all handlers busy, want %d", n, limit)
 	}
 	release <- struct{}{}
-	if got := receive(t, started); got != tasks[2] {
+	if got := receive(t, started); got != tasks[limit] {
 		t.Fatalf("unexpected task after a handler became available: %+v", got)
 	}
 	cancel()

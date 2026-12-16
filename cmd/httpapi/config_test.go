@@ -62,6 +62,7 @@ func TestConfigOverrides(t *testing.T) {
 	env := map[string]string{
 		"DATABASE_URL": "host=test", "PGPASSWORD": "test-pass",
 		"DATABASE_MAX_OPEN_CONNS": "7", "DATABASE_CONNECT_TIMEOUT": "8s",
+		"WORKER_CONCURRENCY": "2", "WORKER_POLL_INTERVAL": "250ms",
 		"HTTP_ADDR": ":9091", "HTTP_READ_HEADER_TIMEOUT": "4s", "HTTP_SHUTDOWN_TIMEOUT": "12s",
 		"RECORDING_MAX_BYTES": "4096", "RECORDING_TEMP_DIR": t.TempDir(),
 		"SPEECH_TIMEOUT": "32m", "LLM_TIMEOUT": "45s",
@@ -75,6 +76,9 @@ func TestConfigOverrides(t *testing.T) {
 	if cfg.database.Password != "test-pass" || cfg.database.MaxOpenConns != 7 || cfg.database.ConnectTimeout != 8*time.Second ||
 		cfg.http.addr != ":9091" || cfg.http.headerTimeout != 4*time.Second || cfg.http.shutdownTimeout != 12*time.Second {
 		t.Fatal("database or HTTP settings ignored")
+	}
+	if cfg.worker.Concurrency != 2 || cfg.worker.PollInterval != 250*time.Millisecond {
+		t.Fatal("worker settings ignored")
 	}
 	r := cfg.recordings
 	if r.MaxBytes != 4096 || r.TempDir != env["RECORDING_TEMP_DIR"] || r.SpeechTimeout != 32*time.Minute ||
@@ -114,6 +118,8 @@ func TestProviderConfig(t *testing.T) {
 func TestConfigErrorsHideValues(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"DATABASE_URL", " "}, {"DATABASE_MAX_OPEN_CONNS", "0"}, {"DATABASE_CONNECT_TIMEOUT", "-1s"},
+		{"WORKER_CONCURRENCY", "0"}, {"WORKER_CONCURRENCY", "-1"}, {"WORKER_CONCURRENCY", "private"},
+		{"WORKER_POLL_INTERVAL", "0s"}, {"WORKER_POLL_INTERVAL", "private"},
 		{"HTTP_READ_HEADER_TIMEOUT", "private"}, {"HTTP_SHUTDOWN_TIMEOUT", "0s"},
 		{"RECORDING_MAX_BYTES", "-1"}, {"RECORDING_MAX_BYTES", "private"},
 		{"RECORDING_TEMP_DIR", filepath.Join(t.TempDir(), "private")},
