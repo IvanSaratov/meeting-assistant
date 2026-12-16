@@ -127,37 +127,32 @@ func failureReason(operation worker.Operation, err error) string {
 
 // В лог попадают только известные сообщения, без текста ответа провайдера.
 func safeFailureReason(operation worker.Operation, err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		return "Истекло время ожидания ответа"
-	}
-	if errors.Is(err, ErrProviderDisabled) {
+	case errors.Is(err, ErrProviderDisabled):
 		return "Провайдер обработки отключён"
-	}
-	if errors.Is(err, speech.ErrInvalidAudio) {
+	case errors.Is(err, speech.ErrInvalidAudio):
 		return "Формат аудио не поддерживается или файл повреждён"
-	}
-	if errors.Is(err, speech.ErrUnavailable) {
+	case errors.Is(err, speech.ErrUnavailable):
 		return "Распознавание речи недоступно"
-	}
-	if errors.Is(err, speech.ErrNoSpeech) {
+	case errors.Is(err, speech.ErrNoSpeech):
 		return "В записи не удалось распознать речь"
-	}
-	if operation == worker.OperationSummarize {
-		switch {
-		case errors.Is(err, llm.ErrAccessDenied):
-			return "Нет доступа к языковой модели"
-		case errors.Is(err, llm.ErrQuotaExceeded):
-			return "Исчерпан лимит токенов языковой модели"
-		case errors.Is(err, llm.ErrRateLimited):
-			return "Слишком много запросов к языковой модели"
-		case errors.Is(err, llm.ErrInvalidRequest):
-			return "Языковая модель отклонила запрос. Проверьте длину текста и настройки модели"
-		case errors.Is(err, llm.ErrUnavailable):
-			return "Языковая модель недоступна"
-		case errors.Is(err, llm.ErrInvalidResponse):
-			return "Языковая модель вернула некорректный ответ"
-		}
+	case operation != worker.OperationSummarize:
+		return "Не удалось выполнить расшифровку"
+	case errors.Is(err, llm.ErrAccessDenied):
+		return "Нет доступа к языковой модели"
+	case errors.Is(err, llm.ErrQuotaExceeded):
+		return "Исчерпан лимит токенов языковой модели"
+	case errors.Is(err, llm.ErrRateLimited):
+		return "Слишком много запросов к языковой модели"
+	case errors.Is(err, llm.ErrInvalidRequest):
+		return "Языковая модель отклонила запрос. Проверьте длину текста и настройки модели"
+	case errors.Is(err, llm.ErrUnavailable):
+		return "Языковая модель недоступна"
+	case errors.Is(err, llm.ErrInvalidResponse):
+		return "Языковая модель вернула некорректный ответ"
+	default:
 		return "Не удалось составить выжимку"
 	}
-	return "Не удалось выполнить расшифровку"
 }
