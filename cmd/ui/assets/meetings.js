@@ -33,7 +33,16 @@ async function getResponse(path, options) {
     if (response.status === 413) throw new Error('Размер файла превышает лимит сервера.')
     if (response.status === 409 && path === '/meetings') throw new Error('Ключ уже использован. Выберите файл заново.')
     if (response.status === 404) throw new Error('Встреча не найдена. Проверьте номер в ссылке.')
-    throw new Error('Сервер не смог выполнить запрос. Попробуйте ещё раз.')
+    const failure = await response.json().catch(() => null)
+    const message = {
+      result_not_ready: 'Результат ещё не готов.',
+      file_unavailable: 'Файл встречи недоступен.',
+      task_failed: 'Операция завершилась ошибкой. Повторите её.',
+      task_not_started: 'Сначала запустите обработку.',
+      transcription_not_ready: 'Сначала дождитесь расшифровки.',
+      provider_disabled: 'Обработчик этой операции отключён на сервере.',
+    }[failure?.error]
+    throw new Error(message || 'Сервер не смог выполнить запрос. Попробуйте ещё раз.')
   }
   return response
 }
@@ -86,4 +95,18 @@ export function timecode(seconds) {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor(seconds / 60) % 60
   return (hours ? hours + ':' + pad(minutes) : minutes) + ':' + pad(Math.floor(seconds % 60))
+}
+
+export function isBusy(meeting) {
+  return [meeting.transcription, meeting.summary].some(op => ['created', 'processing'].includes(op.state))
+}
+
+export function processMeeting(meeting, view) {
+  const operation = view === 'transcription' ? 'transcribe' : 'summarize'
+  const retry = meeting[view].state === 'failed' ? '/retry' : ''
+  return request('/meetings/' + meeting.meeting_id + '/' + operation + retry, { method: 'POST' })
+}
+
+export function operationChanged(before, after) {
+  return before.state !== after.state || before.state_changed_at !== after.state_changed_at
 }

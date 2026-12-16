@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectedID, statusLabel, request } from './assets/meetings.js'
+import {
+  delivery, initialView, isBusy, operationChanged, processMeeting,
+  readResult, request, selectedID, statusLabel, timecode,
+} from './assets/meetings.js'
 
 test('selection is addressable and defaults to the latest meeting on desktop', () => {
   const list = [{ meeting_id: 42 }, { meeting_id: 9 }]
@@ -28,7 +31,6 @@ test('server and network errors never appear as empty lists or raw responses', a
 })
 
 test('upload keeps the original bytes and key when retrying a lost response', async t => {
-  const { delivery } = await import('./assets/meetings.js')
   const file = new File(['a'], 'x')
   const upload = delivery(file)
   const keys = []
@@ -49,7 +51,6 @@ test('upload keeps the original bytes and key when retrying a lost response', as
 })
 
 test('upload explains local errors and server rejections', async t => {
-  const { delivery } = await import('./assets/meetings.js')
   assert.throws(() => delivery(new File([], 'x')), /пуст/)
   const upload = delivery(new File(['a'], 'x'))
   t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 413 }))
@@ -58,8 +59,7 @@ test('upload explains local errors and server rejections', async t => {
   await assert.rejects(upload(), /номер встречи/)
 })
 
-test('open the summary when ready and format the audio timeline', async () => {
-  const { initialView, timecode } = await import('./assets/meetings.js')
+test('open the summary when ready and format the audio timeline', () => {
   assert.equal(initialView({ summary: { state: 'not_started' } }), 'transcription')
   for (const state of ['summarized', 'processing', 'failed']) {
     assert.equal(initialView({ summary: { state } }), 'summary')
@@ -69,7 +69,6 @@ test('open the summary when ready and format the audio timeline', async () => {
 })
 
 test('results retain every character and reject an HTML response', async t => {
-  const { readResult } = await import('./assets/meetings.js')
   const long = 'абв'.repeat(80000) + '\n<конец>\t '
   t.mock.method(globalThis, 'fetch', async path => {
     if (path === '/meetings/42/transcript') return new Response(long)
@@ -79,4 +78,44 @@ test('results retain every character and reject an HTML response', async t => {
   assert.equal(await readResult(42, 'transcription'), long)
   assert.equal(await readResult(42, 'summary'), 'итог')
   await assert.rejects(readResult(41, 'summary'), /ответ/)
+})
+
+test('processing chooses the explicit start and retry APIs', async t => {
+  const meeting = { meeting_id: 19, transcription: { state: 'not_started' }, summary: { state: 'not_started' } }
+  const paths = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    paths.push([options.method, path])
+    return Response.json({ task_id: 23 }, { status: 202 })
+  })
+  assert.equal(isBusy(meeting), false)
+  await processMeeting(meeting, 'transcription')
+  for (const state of ['created', 'processing']) {
+    meeting.transcription.state = state
+    assert.ok(isBusy(meeting))
+  }
+  meeting.transcription.state = 'failed'
+  await processMeeting(meeting, 'transcription')
+  meeting.transcription.state = 'transcribed'
+  await processMeeting(meeting, 'summary')
+  meeting.summary.state = 'failed'
+  await processMeeting(meeting, 'summary')
+  assert.deepEqual(paths.map(([method, path]) => method + ' ' + path), [
+    'POST /meetings/19/transcribe', 'POST /meetings/19/transcribe/retry',
+    'POST /meetings/19/summarize', 'POST /meetings/19/summarize/retry',
+  ])
+})
+
+test('a disabled provider is explained without echoing response details', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'provider_disabled', detail: 'private' }, { status: 503 }))
+  const meeting = { meeting_id: 9, transcription: { state: 'not_started' } }
+  await assert.rejects(processMeeting(meeting, 'transcription'), err =>
+    err.message.includes('отключ') && !err.message.includes('private'))
+})
+
+test('a changed operation confirms a command even after a lost POST response', () => {
+  const before = { state: 'failed', state_changed_at: '2026-12-12T10:30:00Z' }
+  assert.equal(operationChanged(before, { ...before }), false)
+  assert.equal(operationChanged(before, { ...before, state: 'created' }), true)
+  assert.equal(operationChanged(before, { ...before, state: 'summarized' }), true)
+  assert.equal(operationChanged(before, { ...before, state_changed_at: '2026-12-12T10:31:00Z' }), true)
 })

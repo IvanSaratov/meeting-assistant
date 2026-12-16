@@ -67,6 +67,12 @@
           <a id="download" class="icon-button" title="Скачать оригинал" aria-label="Скачать оригинал" download><svg><use href="#download-icon"/></svg></a>
         </div>
         <p id="audio-error" role="alert" hidden></p>
+        <div id="commands">
+          <button type="button" id="transcribe">Расшифровать запись</button>
+          <button type="button" id="summarize">Создать выжимку</button>
+        </div>
+        <p id="command-error" role="alert" hidden></p>
+        <div id="status-error" hidden><span role="alert"></span> <button class="secondary" id="check">Обновить статус</button></div>
         <div id="views" aria-label="Материалы встречи" role="group">
           <button data-view="summary"><svg><use href="#overview"/></svg>Выжимка<small></small></button>
           <button data-view="transcription"><svg><use href="#text"/></svg>Расшифровка<small></small></button>

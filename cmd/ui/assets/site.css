@@ -230,3 +230,16 @@ form > p { margin-top: 10px; color: var(--muted); font-size: .9375rem; }
   #player { gap: 4px; }
   #download { padding-inline: 6px; }
 }
+
+#commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 20px;
+}
+#command-error, #status-error { margin: 12px 0; }
+#check { padding: 8px 12px; }
+@media (max-width: 540px) {
+  #commands button { width: 100%; }
+  #commands { gap: 8px; }
+}

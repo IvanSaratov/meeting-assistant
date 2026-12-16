@@ -15,7 +15,7 @@ function label(name, state) {
   return statusLabel({ state })
 }
 
-export function showResults(next) {
+export function showResults(next, requested) {
   const changed = next.meeting_id !== meeting?.meeting_id
   const previousState = meeting?.[view].state
   const unlocked = view === 'summary' && next.transcription.state !== meeting?.transcription.state
@@ -28,7 +28,7 @@ export function showResults(next) {
   }
   failure.textContent = meeting.error_message || meeting.transcription.error_message || meeting.summary.error_message || ''
   failure.hidden = !failure.textContent
-  if (changed || unlocked || previousState !== meeting[view].state) openView(view)
+  if (requested || changed || unlocked || previousState !== meeting[view].state) openView(requested || view)
 }
 
 async function openView(name) {
@@ -41,7 +41,7 @@ async function openView(name) {
   const { state } = meeting[view]
   if (state === 'not_started') {
     hint.textContent = name === 'transcription'
-      ? 'Расшифровка ещё не запущена.'
+      ? 'Запустите расшифровку. По готовому тексту можно будет создать выжимку.'
       : meeting.transcription.state === 'transcribed'
         ? 'Выжимка ещё не создана.'
         : 'Сначала нужна готовая расшифровка.'
@@ -52,7 +52,7 @@ async function openView(name) {
     return
   }
   if (state === 'created' || state === 'processing') {
-    hint.textContent = state === 'created' ? 'Задача в очереди.' : 'Обработка записи…'
+    hint.textContent = state === 'created' ? 'Задача в очереди. Статус обновится автоматически.' : 'Результат появится здесь, когда обработка завершится.'
     return
   }
   hint.textContent = 'Загружаем текст…'
