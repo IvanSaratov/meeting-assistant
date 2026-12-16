@@ -38,7 +38,7 @@ func (c *client) status(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	var m meeting
-	if json.Unmarshal(resp.body, &m) != nil || m.ID != id || m.CreatedAt.IsZero() || m.State == "" || m.Transcription.State == "" || m.Summary.State == "" {
+	if json.Unmarshal(resp.body, &m) != nil || !m.valid() || m.ID != id || m.Transcription.State == "" || m.Summary.State == "" {
 		return invalidResponse
 	}
 	if c.json {

@@ -19,6 +19,10 @@ type meeting struct {
 	Description   string    `json:"description"`
 }
 
+func (m meeting) valid() bool {
+	return m.ID > 0 && m.State != "" && !m.CreatedAt.IsZero()
+}
+
 func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 	if cmd.NArg() != 0 {
 		return usage("Использование — meetings list")
@@ -32,7 +36,7 @@ func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 		return invalidResponse
 	}
 	for _, item := range items {
-		if item.ID <= 0 || item.State == "" || item.CreatedAt.IsZero() {
+		if !item.valid() {
 			return invalidResponse
 		}
 	}
