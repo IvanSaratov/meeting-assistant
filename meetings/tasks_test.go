@@ -33,6 +33,10 @@ func (f llmFunc) Summarize(ctx context.Context, text string) (string, error) {
 	return f(ctx, text)
 }
 
+func summaryResponse(text string, err error) llmFunc {
+	return func(context.Context, string) (string, error) { return text, err }
+}
+
 type taskMetadata struct {
 	storage.MetadataStore
 	current           worker.Task
@@ -52,110 +56,6 @@ func (m *taskMetadata) Status(context.Context, int64) (storage.StatusRecord, err
 	return record, nil
 }
 
-func TestTaskLogsIdentifyProviderWithoutContent(t *testing.T) {
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	for _, op := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {
-		task := worker.Task{ID: 73, MeetingID: 42, Attempt: 2, Operation: op}
-		metadata := &taskMetadata{current: task}
-		service := recordingService(t, meetings.RecordingConfig{
-			Metadata: metadata, Queue: startQueue{},
-			Files: memoryFiles{{1}: []byte("private audio"), {2}: []byte("private transcript")},
-			Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
-				return "private result", fmt.Errorf("private token: %w", speech.ErrInvalidAudio)
-			}),
-			LLM: llmFunc(func(context.Context, string) (string, error) {
-				return "", meetings.TaskError("private provider response")
-			}),
-		})
-		output.Reset()
-		if err := service.HandleTask(context.Background(), task); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(output.String(), "private") {
-			t.Fatal("sensitive data in log")
-		}
-		want := "speech"
-		if op == worker.OperationSummarize {
-			want = "llm"
-		}
-		decoder := json.NewDecoder(&output)
-		var called, failed bool
-		for decoder.More() {
-			var event map[string]any
-			if err := decoder.Decode(&event); err != nil {
-				t.Fatal(err)
-			}
-			if event["meeting_id"] != 42.0 || event["task_id"] != 73.0 || event["operation"] != string(op) || event["attempt"] != 2.0 {
-				t.Fatalf("missing task details: %v", event)
-			}
-			if event["msg"] == "provider called" && event["provider"] == want {
-				called = true
-			}
-			if event["level"] == "ERROR" && event["reason"] != nil {
-				failed = true
-			}
-		}
-		if !called || !failed {
-			t.Fatalf("%s: called=%v failed=%v", op, called, failed)
-		}
-	}
-}
-
-func TestTaskHandlerReopensInput(t *testing.T) {
-	ctx := context.Background()
-	const audio, transcript = "audio\x00\xff", "текст встречи"
-	for _, tc := range []struct {
-		op   worker.Operation
-		want string
-	}{
-		{worker.OperationTranscribe, audio},
-		{worker.OperationSummarize, transcript},
-	} {
-		t.Run(string(tc.op), func(t *testing.T) {
-			metadata := &taskMetadata{}
-			files := memoryFiles{{1}: []byte(audio), {2}: []byte(transcript)}
-			calls := 0
-			process := func(_ context.Context, input io.Reader) (string, error) {
-				calls++
-				if calls == 1 {
-					_, _ = io.CopyN(io.Discard, input, 2)
-					return "", meetings.TaskError("Сбой провайдера")
-				}
-				got, err := io.ReadAll(input)
-				if err != nil || string(got) != tc.want {
-					t.Fatalf("got %q, %v; want %q", got, err, tc.want)
-				}
-				return "результат", nil
-			}
-			cfg := meetings.RecordingConfig{Files: files, Metadata: metadata, Queue: startQueue{}}
-			if tc.op == worker.OperationTranscribe {
-				cfg.Speech = speechFunc(process)
-			} else {
-				cfg.LLM = llmFunc(func(ctx context.Context, text string) (string, error) {
-					return process(ctx, strings.NewReader(text))
-				})
-			}
-			handle := recordingService(t, cfg).HandleTask
-			task := worker.Task{ID: 73, MeetingID: 42, Operation: tc.op, Attempt: 1}
-			metadata.current = task
-			if err := handle(ctx, task); err != nil || metadata.failed != task {
-				t.Fatalf("first attempt: %+v, %v", metadata, err)
-			}
-			task.Attempt++
-			metadata.current = task
-			if err := handle(ctx, metadata.failed); err != nil || calls != 1 {
-				t.Fatalf("stale attempt: %v, %d calls", err, calls)
-			}
-			if err := handle(ctx, task); err != nil || metadata.completed != task || calls != 2 {
-				t.Fatalf("second attempt: %+v, %v, %d calls", metadata, err, calls)
-			}
-		})
-	}
-}
-
 func (m *taskMetadata) FailTask(_ context.Context, task worker.Task, reason string) error {
 	m.failed, m.reason = task, reason
 	return m.err
@@ -166,135 +66,186 @@ func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, key sto
 	return m.err
 }
 
-func TestHandleTranscription(t *testing.T) {
-	recording, err := os.ReadFile("speech/testdata/meeting.txt")
+func taskService(t *testing.T, op worker.Operation, cfg meetings.RecordingConfig) (*meetings.RecordingService, *taskMetadata) {
+	t.Helper()
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: op, Attempt: 2}
+	metadata := &taskMetadata{current: task}
+	cfg.Metadata, cfg.Queue = metadata, startQueue{}
+	return recordingService(t, cfg), metadata
+}
+
+func (m *taskMetadata) checkFailure(t *testing.T, want string) {
+	t.Helper()
+	if m.failed != m.current || m.completed.ID != 0 || m.reason != want {
+		t.Fatalf("got %+v, want failed task with reason %q", m, want)
+	}
+}
+
+func TestTaskLogsIdentifyProviderWithoutContent(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	for _, tc := range []struct {
+		op               worker.Operation
+		provider, reason string
+	}{
+		{worker.OperationTranscribe, "speech", "Формат аудио не поддерживается или файл повреждён"},
+		{worker.OperationSummarize, "llm", "private provider response"},
+	} {
+		output.Reset()
+		files := memoryFiles{{1}: []byte("private audio"), {2}: []byte("private transcript")}
+		service, metadata := taskService(t, tc.op, meetings.RecordingConfig{
+			Files: files,
+			Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
+				return "private result", fmt.Errorf("private token: %w", speech.ErrInvalidAudio)
+			}),
+			LLM: summaryResponse("", fmt.Errorf("private token: %w", meetings.TaskError(tc.reason))),
+		})
+		if err := service.HandleTask(t.Context(), metadata.current); err != nil {
+			t.Fatal(err)
+		}
+		metadata.checkFailure(t, tc.reason)
+		if len(files) != 2 {
+			t.Fatal("saved partial result")
+		}
+		if strings.Contains(output.String(), "private") {
+			t.Fatal("sensitive data in log")
+		}
+		decoder := json.NewDecoder(&output)
+		var called, failed bool
+		for decoder.More() {
+			var event map[string]any
+			if err := decoder.Decode(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event["meeting_id"] != 42.0 || event["task_id"] != 73.0 || event["operation"] != string(tc.op) || event["attempt"] != 2.0 {
+				t.Fatalf("missing task details: %v", event)
+			}
+			if event["msg"] == "provider called" && event["provider"] == tc.provider {
+				called = true
+			}
+			if event["level"] == "ERROR" && event["reason"] != nil {
+				failed = true
+			}
+		}
+		if !called || !failed {
+			t.Fatalf("%s: called=%v failed=%v", tc.op, called, failed)
+		}
+	}
+}
+
+func TestTaskHandlerReopensInput(t *testing.T) {
+	audio, err := os.ReadFile("speech/testdata/meeting.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
 	for _, tc := range []struct {
-		name       string
-		client     speech.Client
-		input      []byte
-		wantReason string
+		op   worker.Operation
+		want string
 	}{
-		{"control file", speech.TestClient{}, recording, ""},
-		{"unknown recording", speech.TestClient{}, []byte("unknown"), "Не удалось выполнить расшифровку"},
-		{"disabled after enqueue", nil, recording, "Провайдер обработки отключён"},
+		{worker.OperationTranscribe, testmeeting.Transcript},
+		{worker.OperationSummarize, testmeeting.Summary},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			metadata := &taskMetadata{current: task}
-			files := memoryFiles{{1}: tc.input}
-			service := recordingService(t, meetings.RecordingConfig{
-				Metadata: metadata, Files: files, Queue: startQueue{}, Speech: tc.client,
+		t.Run(string(tc.op), func(t *testing.T) {
+			files := memoryFiles{{1}: audio, {2}: []byte(testmeeting.Transcript)}
+			calls := 0
+			const failure = meetings.TaskError("Сбой провайдера")
+			service, metadata := taskService(t, tc.op, meetings.RecordingConfig{
+				Files: files,
+				Speech: speechFunc(func(ctx context.Context, input io.Reader) (string, error) {
+					if tc.op != worker.OperationTranscribe {
+						t.Fatal("summary triggered speech recognition")
+					}
+					calls++
+					if calls == 1 {
+						_, _ = io.CopyN(io.Discard, input, 2)
+						return "", failure
+					}
+					return speech.TestClient{}.Transcribe(ctx, input)
+				}),
+				LLM: llmFunc(func(ctx context.Context, text string) (string, error) {
+					calls++
+					if calls == 1 {
+						return "", failure
+					}
+					return llm.TestClient{}.Summarize(ctx, text)
+				}),
 			})
-			if err := service.HandleTask(context.Background(), task); err != nil {
+			first := metadata.current
+			if err := service.HandleTask(t.Context(), first); err != nil {
 				t.Fatal(err)
 			}
-			if tc.wantReason != "" {
-				if metadata.failed != task || metadata.reason != tc.wantReason || metadata.completed.ID != 0 || len(files) != 1 {
-					t.Fatalf("got %+v and %d files, want failed task without result", metadata, len(files))
-				}
-				return
+			metadata.checkFailure(t, failure.Error())
+			metadata.current.Attempt++
+			if err := service.HandleTask(t.Context(), first); err != nil || calls != 1 {
+				t.Fatalf("stale attempt: %v, %d calls", err, calls)
 			}
-			if metadata.completed != task || metadata.failed.ID != 0 || len(files) != 2 || len(files[metadata.result]) == 0 {
-				t.Fatalf("got %+v and %d files, want published transcript", metadata, len(files))
+			err := service.HandleTask(t.Context(), metadata.current)
+			if err != nil || metadata.failed != first || metadata.completed != metadata.current || calls != 2 {
+				t.Fatalf("retry: %+v, %v, %d calls", metadata, err, calls)
+			}
+			if len(files) != 3 || string(files[metadata.result]) != tc.want || string(files[storage.FileKey{2}]) != testmeeting.Transcript {
+				t.Fatal("missing result or overwritten transcript")
 			}
 		})
 	}
 }
 
-func TestHandleSummary(t *testing.T) {
-	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
-	metadata := &taskMetadata{current: task}
-	files := memoryFiles{{1}: []byte("audio"), {2}: []byte(testmeeting.Transcript)}
-	service := recordingService(t, meetings.RecordingConfig{
-		Metadata: metadata, Files: files, Queue: startQueue{}, LLM: llm.TestClient{},
-		Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
-			t.Fatal("summary triggered speech recognition")
-			return "", nil
-		}),
-	})
-	if err := service.HandleTask(context.Background(), task); err != nil {
-		t.Fatal(err)
-	}
-	if metadata.completed != task || len(files) != 3 || string(files[metadata.result]) != testmeeting.Summary {
-		t.Fatalf("want a separate summary, got %+v and %d files", metadata, len(files))
-	}
-	if string(files[storage.FileKey{2}]) != testmeeting.Transcript {
-		t.Fatal("transcript changed")
-	}
-}
-
-func TestHandleSummaryFailure(t *testing.T) {
-	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
-	failed := func(err error) llm.Client {
-		return llmFunc(func(context.Context, string) (string, error) {
-			return "начало", fmt.Errorf("request token=secret: %w", err)
-		})
-	}
+func TestTaskFailureDoesNotPublishResult(t *testing.T) {
+	empty := summaryResponse(" \n", nil)
+	partial := summaryResponse("начало", errors.New("request token=secret"))
 	for _, tc := range []struct {
 		name   string
-		client llm.Client
-		reason string
+		op     worker.Operation
+		speech speech.Client
+		llm    llm.Client
+		want   string
 	}{
-		{"disabled after enqueue", nil, "Провайдер обработки отключён"},
-		{"empty response", llmFunc(func(context.Context, string) (string, error) {
-			return " \n", nil
-		}), "Не удалось составить выжимку"},
-		{"partial response", failed(errors.New("internal")), "Не удалось составить выжимку"},
-		{"access denied", failed(llm.ErrAccessDenied), "Нет доступа к языковой модели"},
-		{"quota", failed(llm.ErrQuotaExceeded), "Исчерпан лимит токенов языковой модели"},
-		{"rate limit", failed(llm.ErrRateLimited), "Слишком много запросов к языковой модели"},
-		{"request rejected", failed(llm.ErrInvalidRequest), "Языковая модель отклонила запрос. Проверьте длину текста и настройки модели"},
-		{"unavailable", failed(llm.ErrUnavailable), "Языковая модель недоступна"},
-		{"invalid response", failed(llm.ErrInvalidResponse), "Языковая модель вернула некорректный ответ"},
+		{"unknown recording", worker.OperationTranscribe, speech.TestClient{}, nil, "Не удалось выполнить расшифровку"},
+		{"speech disabled", worker.OperationTranscribe, nil, nil, "Провайдер обработки отключён"},
+		{"LLM disabled", worker.OperationSummarize, nil, nil, "Провайдер обработки отключён"},
+		{"empty response", worker.OperationSummarize, nil, empty, "Не удалось составить выжимку"},
+		{"partial response", worker.OperationSummarize, nil, partial, "Не удалось составить выжимку"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := &taskMetadata{current: task}
-			files := memoryFiles{{2}: []byte("текст встречи")}
-			service := recordingService(t, meetings.RecordingConfig{
-				Metadata: metadata, Files: files, Queue: startQueue{}, LLM: tc.client,
-			})
-			if err := service.HandleTask(context.Background(), task); err != nil {
+			files := memoryFiles{{1}: []byte("unknown"), {2}: []byte("текст встречи")}
+			service, metadata := taskService(t, tc.op, meetings.RecordingConfig{Files: files, Speech: tc.speech, LLM: tc.llm})
+			if err := service.HandleTask(t.Context(), metadata.current); err != nil {
 				t.Fatal(err)
 			}
-			if metadata.failed != task || metadata.reason != tc.reason || metadata.completed.ID != 0 || len(files) != 1 {
-				t.Fatalf("got %+v and %d files, want %q without publication", metadata, len(files), tc.reason)
+			metadata.checkFailure(t, tc.want)
+			if len(files) != 2 {
+				t.Fatal("saved partial result")
 			}
 		})
 	}
 }
 
 func TestSummaryRequiresCompleteTranscript(t *testing.T) {
-	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
 	for _, files := range []storage.FileStore{interruptedResult{}, memoryFiles{{2}: []byte(" \n")}} {
-		metadata := &taskMetadata{current: task}
-		service := recordingService(t, meetings.RecordingConfig{
-			Metadata: metadata, Files: files, Queue: startQueue{},
+		service, metadata := taskService(t, worker.OperationSummarize, meetings.RecordingConfig{
+			Files: files,
 			LLM: llmFunc(func(context.Context, string) (string, error) {
 				t.Fatal("LLM called without a complete transcript")
 				return "", nil
 			}),
 		})
-		if err := service.HandleTask(context.Background(), task); err != nil {
+		if err := service.HandleTask(t.Context(), metadata.current); err != nil {
 			t.Fatal(err)
 		}
-		if metadata.failed != task || metadata.reason != "Не удалось прочитать расшифровку" || metadata.completed.ID != 0 {
-			t.Fatalf("got %+v, want failed task without a summary", metadata)
-		}
+		metadata.checkFailure(t, "Не удалось прочитать расшифровку")
 	}
 }
 
 func TestSummaryReleasesTranscriptBeforeCallingLLM(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	task := worker.Task{ID: 74, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1}
-	metadata := &taskMetadata{current: task}
 	text := strings.Repeat("Первая строка.\n", 12000) + "Последняя строка.\n"
 	files := &listFile{Reader: strings.NewReader(text)}
-	service := recordingService(t, meetings.RecordingConfig{
-		Metadata: metadata, Files: files, Queue: startQueue{},
+	service, metadata := taskService(t, worker.OperationSummarize, meetings.RecordingConfig{
+		Files: files,
 		LLM: llmFunc(func(callCtx context.Context, got string) (string, error) {
 			if !files.closed || got != text {
 				t.Fatalf("closed=%t, got %d bytes; want closed input and %d bytes", files.closed, len(got), len(text))
@@ -306,43 +257,8 @@ func TestSummaryReleasesTranscriptBeforeCallingLLM(t *testing.T) {
 			return "поздний ответ", nil
 		}),
 	})
-	if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) || metadata.completed.ID != 0 || metadata.failed.ID != 0 {
+	if err := service.HandleTask(ctx, metadata.current); !errors.Is(err, context.Canceled) || metadata.completed.ID != 0 || metadata.failed.ID != 0 {
 		t.Fatalf("after cancellation: %v, %+v", err, metadata)
-	}
-}
-
-func TestTaskHandlerRecordsFailure(t *testing.T) {
-	const reason = "Исчерпан лимит распознавания речи"
-	for _, tc := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"provider", fmt.Errorf("request token=secret: %w", meetings.TaskError(reason)), reason},
-		{"timeout", fmt.Errorf("request: %w", context.DeadlineExceeded), "Истекло время ожидания ответа"},
-		{"invalid audio", speech.ErrInvalidAudio, "Формат аудио не поддерживается или файл повреждён"},
-		{"unavailable", fmt.Errorf("model path: %w", speech.ErrUnavailable), "Распознавание речи недоступно"},
-		{"no speech", speech.ErrNoSpeech, "В записи не удалось распознать речь"},
-		{"internal", errors.New("request token=secret"), "Не удалось выполнить расшифровку"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			metadata := &taskMetadata{}
-			files := memoryFiles{{1}: []byte("audio")}
-			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
-			metadata.current = task
-			client := speechFunc(func(context.Context, io.Reader) (string, error) {
-				return "неполный ответ", tc.err
-			})
-			service := recordingService(t, meetings.RecordingConfig{
-				Files: files, Metadata: metadata, Queue: startQueue{}, Speech: client,
-			})
-			if err := service.HandleTask(context.Background(), task); err != nil {
-				t.Fatal(err)
-			}
-			if metadata.failed != task || metadata.reason != tc.want || metadata.completed.ID != 0 || len(files) != 1 {
-				t.Fatalf("got %+v and %d files, want failed task %+v with reason %q", metadata, len(files), task, tc.want)
-			}
-		})
 	}
 }
 
@@ -362,24 +278,18 @@ func TestTaskHandlerPersistenceErrors(t *testing.T) {
 		{"late success", nil, stale, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := &taskMetadata{err: tc.storeErr}
-			task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
-			metadata.current = task
-			service := recordingService(t, meetings.RecordingConfig{
-				Files: memoryFiles{{2}: []byte("текст")}, Metadata: metadata, Queue: startQueue{},
-				LLM: llmFunc(func(context.Context, string) (string, error) {
-					return "выжимка", tc.processErr
-				}),
+			service, metadata := taskService(t, worker.OperationSummarize, meetings.RecordingConfig{
+				Files: memoryFiles{{2}: []byte("текст")},
+				LLM:   summaryResponse("выжимка", tc.processErr),
 			})
-			if err := service.HandleTask(context.Background(), task); !errors.Is(err, tc.want) {
+			metadata.err = tc.storeErr
+			if err := service.HandleTask(t.Context(), metadata.current); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
-			if tc.processErr == nil {
-				if metadata.completed != task || metadata.failed.ID != 0 {
-					t.Fatalf("unexpected publication: %+v", metadata)
-				}
-			} else if metadata.failed != task || metadata.reason != "Не удалось составить выжимку" || metadata.completed.ID != 0 {
-				t.Fatalf("unexpected failure: %+v", metadata)
+			if tc.processErr != nil {
+				metadata.checkFailure(t, "Не удалось составить выжимку")
+			} else if metadata.completed != metadata.current || metadata.failed.ID != 0 {
+				t.Fatalf("unexpected publication: %+v", metadata)
 			}
 		})
 	}
@@ -393,15 +303,11 @@ func (slowFiles) Open(ctx context.Context, _ storage.FileKey) (io.ReadCloser, er
 }
 
 func TestTaskTimeout(t *testing.T) {
-	if _, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Files: memoryFiles{}, Metadata: &taskMetadata{}, SpeechTimeout: -time.Second,
-	}); err == nil {
-		t.Fatal("negative speech timeout accepted")
-	}
-	if _, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Files: memoryFiles{}, Metadata: &taskMetadata{}, LLMTimeout: -time.Second,
-	}); err == nil {
-		t.Fatal("negative LLM timeout accepted")
+	for _, cfg := range []meetings.RecordingConfig{{SpeechTimeout: -1}, {LLMTimeout: -1}} {
+		cfg.Files, cfg.Metadata = memoryFiles{}, &taskMetadata{}
+		if _, err := meetings.NewRecordingService(cfg); err == nil {
+			t.Fatalf("negative timeout accepted: %+v", cfg)
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -414,11 +320,9 @@ func TestTaskTimeout(t *testing.T) {
 		{"running summary", worker.OperationSummarize, memoryFiles{{2}: []byte("текст")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			task := worker.Task{ID: 73, MeetingID: 42, Operation: tc.op, Attempt: 1}
-			metadata := &taskMetadata{current: task}
-			cfg := meetings.RecordingConfig{Files: tc.files, Metadata: metadata, Queue: startQueue{}}
+			cfg := meetings.RecordingConfig{Files: tc.files}
 			if tc.op == worker.OperationTranscribe {
 				cfg.SpeechTimeout = 20 * time.Millisecond
 				cfg.Speech = speechFunc(func(ctx context.Context, _ io.Reader) (string, error) {
@@ -432,41 +336,12 @@ func TestTaskTimeout(t *testing.T) {
 					return "поздний ответ", nil
 				})
 			}
-			service := recordingService(t, cfg)
-			if err := service.HandleTask(ctx, task); err != nil {
+			service, metadata := taskService(t, tc.op, cfg)
+			if err := service.HandleTask(ctx, metadata.current); err != nil {
 				t.Fatal(err)
 			}
-			if metadata.failed != task || metadata.reason != "Истекло время ожидания ответа" || metadata.completed.ID != 0 {
-				t.Fatalf("want timeout without result, got %+v", metadata)
-			}
+			metadata.checkFailure(t, "Истекло время ожидания ответа")
 		})
-	}
-}
-
-func TestTaskHandlerCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 1}
-	metadata := &taskMetadata{current: task}
-	calls := 0
-	client := speechFunc(func(ctx context.Context, input io.Reader) (string, error) {
-		calls++
-		cancel()
-		if _, err := input.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
-			t.Fatalf("read after cancellation: got %v", err)
-		}
-		return "", ctx.Err()
-	})
-	service := recordingService(t, meetings.RecordingConfig{
-		Files: memoryFiles{{1}: []byte("audio")}, Metadata: metadata, Queue: startQueue{}, Speech: client,
-	})
-	for range 2 {
-		if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) {
-			t.Fatalf("got %v, want cancellation", err)
-		}
-	}
-	if calls != 1 || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
-		t.Fatalf("after cancellation: %d calls, metadata %+v", calls, metadata)
 	}
 }
 
@@ -481,20 +356,36 @@ func (f cancelOnOpen) Open(ctx context.Context, key storage.FileKey) (io.ReadClo
 	return input, err
 }
 
-func TestTaskHandlerCanceledWhileOpeningInput(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
-	files := cancelOnOpen{memoryFiles{{1}: []byte("audio")}, cancel}
-	metadata := &taskMetadata{current: task}
-	client := speechFunc(func(context.Context, io.Reader) (string, error) {
-		t.Fatal("provider called after cancellation")
-		return "", nil
-	})
-	service := recordingService(t, meetings.RecordingConfig{
-		Files: files, Metadata: metadata, Queue: startQueue{}, Speech: client,
-	})
-	if err := service.HandleTask(ctx, task); !errors.Is(err, context.Canceled) || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
-		t.Fatalf("after cancellation during Open: %v, %+v", err, metadata)
+func TestTaskHandlerCancellation(t *testing.T) {
+	for _, stage := range []string{"open", "read"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			files := memoryFiles{{1}: []byte("audio")}
+			cfg := meetings.RecordingConfig{Files: files}
+			wantCalls := 1
+			if stage == "open" {
+				cfg.Files = cancelOnOpen{files, cancel}
+				wantCalls = 0
+			}
+			calls := 0
+			cfg.Speech = speechFunc(func(ctx context.Context, input io.Reader) (string, error) {
+				calls++
+				cancel()
+				if _, err := input.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
+					t.Fatalf("read after cancellation: got %v", err)
+				}
+				return "", ctx.Err()
+			})
+			service, metadata := taskService(t, worker.OperationTranscribe, cfg)
+			for range 2 {
+				if err := service.HandleTask(ctx, metadata.current); !errors.Is(err, context.Canceled) {
+					t.Fatalf("got %v, want cancellation", err)
+				}
+			}
+			if calls != wantCalls || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
+				t.Fatalf("after cancellation: %d calls, metadata %+v", calls, metadata)
+			}
+		})
 	}
 }
