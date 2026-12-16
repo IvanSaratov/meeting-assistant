@@ -26,6 +26,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	get, err := readEnv(".env")
 	if err == nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -36,6 +37,7 @@ func main() {
 		slog.Error("HTTP server failed", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("server stopped")
 }
 
 func run(
@@ -125,6 +127,7 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 	id, err := h.recordings.AcceptRecording(r.Context(), keys[0], r.Body)
 	switch {
 	case err == nil:
+		slog.Info("recording uploaded", "meeting_id", id)
 		writeJSON(w, http.StatusOK, map[string]int64{"meeting_id": id})
 	case errors.Is(err, meetings.ErrRecordingEmpty):
 		http.Error(w, meetings.ErrRecordingEmpty.Error(), http.StatusBadRequest)
@@ -133,6 +136,7 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, storage.ErrFileConflict):
 		http.Error(w, storage.ErrFileConflict.Error(), http.StatusConflict)
 	default:
+		slog.Error("recording upload failed")
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 	}
 }
@@ -154,6 +158,7 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		slog.Error("original could not be opened", "meeting_id", id)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
@@ -217,6 +222,7 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 	stop()
 	workerErr := <-workerDone
 	if errors.Is(workerErr, worker.ErrShutdownTimeout) {
+		slog.Warn("worker shutdown timed out")
 		// Все обработчики вышли. В processing остались только прерванные задачи.
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -256,6 +262,7 @@ func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpC
 	select {
 	case err = <-serveDone:
 	case <-ctx.Done():
+		slog.Info("server stopping")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		err = server.Shutdown(shutdownCtx)
 		cancel()

@@ -20,9 +20,29 @@ func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	}
 	const query = `UPDATE processing_tasks
 		SET state = 'failed', error_message = $1
-		WHERE state = 'processing'`
-	_, err := s.db.ExecContext(ctx, query, "Обработка прервана")
-	return err
+		WHERE state = 'processing'
+		RETURNING id, meeting_id, operation, attempt`
+	rows, err := s.db.QueryContext(ctx, query, "Обработка прервана")
+	if err != nil {
+		return databaseError("interrupt", err)
+	}
+	defer rows.Close()
+	var interrupted []worker.Task
+	for rows.Next() {
+		var task worker.Task
+		if err := rows.Scan(&task.ID, &task.MeetingID, &task.Operation, &task.Attempt); err != nil {
+			return databaseError("interrupt", err)
+		}
+		interrupted = append(interrupted, task)
+	}
+	// При ошибке UPDATE может откатиться после получения первых строк.
+	if err := rows.Err(); err != nil {
+		return databaseError("interrupt", err)
+	}
+	for _, task := range interrupted {
+		taskChange(task, meetings.StateFailed, "interrupt", nil)
+	}
+	return nil
 }
 
 // Enqueue ставит операцию в очередь для существующей встречи.
@@ -40,10 +60,11 @@ func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation 
 	var id int64
 	err := s.db.QueryRowContext(ctx, insert, meetingID, operation, meetings.StateCreated).Scan(&id)
 	if err == nil {
+		taskChange(worker.Task{ID: id, MeetingID: meetingID, Operation: operation}, meetings.StateCreated, "enqueue", nil)
 		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, databaseError("enqueue", err, "meeting_id", meetingID, "operation", operation)
 	}
 
 	// Отдельный запрос видит задачу, которую параллельная транзакция успела создать.
@@ -55,7 +76,7 @@ func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation 
 		return 0, storage.ErrMeetingNotFound
 	}
 	if err != nil {
-		return 0, err
+		return 0, databaseError("find_task", err, "meeting_id", meetingID, "operation", operation)
 	}
 	switch state {
 	case meetings.StateCreated, meetings.StateProcessing:
@@ -78,7 +99,8 @@ func (s *MetadataStore) Retry(ctx context.Context, task worker.Task) error {
 		SET state = 'created', error_message = NULL
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3
 			AND attempt = $4 AND state = 'failed'`
-	return checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt))
+	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt))
+	return taskChange(task, meetings.StateCreated, "retry", err)
 }
 
 // Claim берёт старейшую задачу, пропуская задачи, занятые другими воркерами.
@@ -88,7 +110,7 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return worker.Task{}, false, err
+		return worker.Task{}, false, databaseError("claim", err)
 	}
 	defer tx.Rollback()
 
@@ -112,11 +134,12 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 		return worker.Task{}, false, nil
 	}
 	if err != nil {
-		return worker.Task{}, false, err
+		return worker.Task{}, false, databaseError("claim", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return worker.Task{}, false, err
+		return worker.Task{}, false, databaseError("claim", err, "meeting_id", task.MeetingID, "task_id", task.ID)
 	}
+	taskChange(task, meetings.StateProcessing, "claim", nil)
 	return task, true, nil
 }
 
@@ -151,7 +174,8 @@ func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state 
 		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3
 			AND attempt = $4 AND state = 'processing'`
-	return checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason))
+	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason))
+	return taskChange(task, state, "finish", err)
 }
 
 func checkTaskUpdate(result sql.Result, err error) error {

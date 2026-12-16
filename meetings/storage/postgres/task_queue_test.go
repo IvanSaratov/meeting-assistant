@@ -1,8 +1,11 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,35 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
+
+func TestQueueLogsConfirmedChangesAndDatabaseErrors(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
+	ctx := context.Background()
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := store.FailTask(ctx, task, "private reason"); !errors.Is(err, worker.ErrTaskNotActive) || output.Len() != 0 {
+		t.Fatal("stale attempt reported as a change")
+	}
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.FailTask(ctx, task, "private reason"); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"meeting_id":42`, `"task_id":73`, `"attempt":2`, `"operation":"summarize"`, `"state":"failed"`} {
+		if !strings.Contains(output.String(), field) {
+			t.Errorf("missing %s in state log", field)
+		}
+	}
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnError(errors.New("private database parameters"))
+	if err := store.Retry(ctx, task); err == nil || !strings.Contains(output.String(), `"level":"ERROR"`) ||
+		!strings.Contains(output.String(), `"action":"retry"`) || strings.Contains(output.String(), "private") {
+		t.Fatal("expected a safe database error event")
+	}
+}
 
 func TestEnqueueConcurrentRequests(t *testing.T) {
 	db := testDB(t)
@@ -191,18 +223,39 @@ func TestEnqueueRejectsInvalidOperation(t *testing.T) {
 	}
 }
 
+func TestInterruptedTasksLogRequiresSuccessfulUpdate(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	db, mock := mockDatabase(t)
+	failure := errors.New("private query failure")
+	rows := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).
+		AddRow(1, 42, "transcribe", 1).AddRow(2, 43, "summarize", 2).RowError(1, failure)
+	mock.ExpectQuery("UPDATE processing_tasks").WillReturnRows(rows)
+	err := NewMetadataStore(db).FailInterruptedTasks(context.Background())
+	if !errors.Is(err, failure) || strings.Contains(output.String(), "task state changed") ||
+		strings.Contains(output.String(), "private") || !strings.Contains(output.String(), "database operation failed") {
+		t.Fatal("expected only a sanitized error on incomplete update")
+	}
+}
+
 func TestFailInterruptedTasks(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)
-	const query = `UPDATE processing_tasks SET state = 'failed', error_message = \$1 WHERE state = 'processing'$`
+	const query = `UPDATE processing_tasks SET state = 'failed', error_message = \$1 WHERE state = 'processing' RETURNING id, meeting_id, operation, attempt$`
 	dbErr := errors.New("update failed")
 	for _, rows := range []int64{0, 2} {
-		mock.ExpectExec(query).WithArgs("Обработка прервана").WillReturnResult(sqlmock.NewResult(0, rows))
+		result := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"})
+		for i := range rows {
+			result.AddRow(i+1, 42, "transcribe", 1)
+		}
+		mock.ExpectQuery(query).WithArgs("Обработка прервана").WillReturnRows(result)
 		if err := store.FailInterruptedTasks(context.Background()); err != nil {
 			t.Fatalf("recovery with %d interrupted tasks: %v", rows, err)
 		}
 	}
-	mock.ExpectExec(query).WithArgs("Обработка прервана").WillReturnError(dbErr)
+	mock.ExpectQuery(query).WithArgs("Обработка прервана").WillReturnError(dbErr)
 	if err := store.FailInterruptedTasks(context.Background()); !errors.Is(err, dbErr) {
 		t.Fatalf("expected database error, got %v", err)
 	}

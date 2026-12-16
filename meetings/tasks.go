@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
@@ -19,8 +20,10 @@ func (e TaskError) Error() string { return string(e) }
 
 // HandleTask сохраняет текст или причину сбоя. Ошибки сохранения возвращает пулу.
 func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) error {
+	log := slog.With("meeting_id", task.MeetingID, "task_id", task.ID, "operation", task.Operation, "attempt", task.Attempt)
 	record, current, err := s.lookupOperation(ctx, task.MeetingID, task.Operation)
 	if err != nil {
+		log.Error("task lookup failed")
 		return err
 	}
 	if current.TaskID != task.ID || current.Attempt != task.Attempt || MeetingState(current.State) != StateProcessing {
@@ -33,7 +36,7 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	// Для сохранения ошибки после таймаута нужен исходный контекст воркера.
 	processCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	text, processErr := s.processInput(processCtx, record, task.Operation)
+	text, processErr := s.processInput(processCtx, record, task.Operation, log)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -41,6 +44,7 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 		processErr = err
 	}
 	if processErr != nil {
+		log.Error("task processing failed", "reason", safeFailureReason(task.Operation, processErr))
 		reason := failureReason(task.Operation, processErr)
 		err := s.config.Metadata.FailTask(ctx, task, reason)
 		if err != nil && !errors.Is(err, worker.ErrTaskNotActive) {
@@ -51,6 +55,9 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	err = s.CompleteTask(ctx, task, text)
 	if errors.Is(err, worker.ErrTaskNotActive) {
 		return nil
+	}
+	if err != nil {
+		log.Error("task result could not be saved")
 	}
 	return err
 }
@@ -75,7 +82,7 @@ func (s *RecordingService) taskInput(record storage.StatusRecord, op worker.Oper
 	}
 }
 
-func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, op worker.Operation) (string, error) {
+func (s *RecordingService) processInput(ctx context.Context, record storage.StatusRecord, op worker.Operation, log *slog.Logger) (string, error) {
 	key, err := s.taskInput(record, op)
 	if err != nil {
 		return "", err
@@ -89,6 +96,7 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		log.Info("provider called", "provider", "llm")
 		summary, err := s.config.LLM.Summarize(ctx, transcript)
 		if err == nil && strings.TrimSpace(summary) == "" {
 			return "", errors.New("empty summary")
@@ -104,6 +112,7 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	log.Info("provider called", "provider", "speech")
 	return s.config.Speech.Transcribe(ctx, recordingReader{ctx, input})
 }
 
@@ -113,6 +122,11 @@ func failureReason(operation worker.Operation, err error) string {
 	if errors.As(err, &reason) && strings.TrimSpace(reason.Error()) != "" {
 		return reason.Error()
 	}
+	return safeFailureReason(operation, err)
+}
+
+// В лог попадают только известные сообщения, без текста ответа провайдера.
+func safeFailureReason(operation worker.Operation, err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Истекло время ожидания ответа"
 	}

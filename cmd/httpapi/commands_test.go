@@ -1,15 +1,40 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
+
+func TestRejectedCommandLog(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	h := handlers{recordings: recordingStub{start: func(context.Context, int64, worker.Operation) (meetings.StartResult, error) {
+		return meetings.StartResult{}, fmt.Errorf("private: %w", meetings.ErrProviderDisabled)
+	}}}
+	req := httptest.NewRequest("POST", "/meetings/7/transcribe?secret=private", strings.NewReader("private"))
+	req.Header.Set("Idempotency-Key", "private")
+	h.routes().ServeHTTP(httptest.NewRecorder(), req)
+	if strings.Contains(logs.String(), "private") {
+		t.Fatal("request or error details in log")
+	}
+	for _, field := range []string{`"meeting_id":7`, `"operation":"transcribe"`, `"reason":"provider_disabled"`} {
+		if !strings.Contains(logs.String(), field) {
+			t.Errorf("missing %s in rejection log", field)
+		}
+	}
+}
 
 func TestMeetingCommands(t *testing.T) {
 	for _, op := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {

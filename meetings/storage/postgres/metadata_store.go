@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
@@ -27,10 +28,11 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 	var id int64
 	err := s.db.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
 	if err == nil {
+		slog.Info("meeting registered", "meeting_id", id, "size_bytes", r.Size)
 		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, databaseError("register", err)
 	}
 
 	// После конфликта отдельный запрос видит встречу, созданную параллельной доставкой.
@@ -38,7 +40,7 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 	var matches bool
 	err = s.db.QueryRowContext(ctx, find, r.Key[:], r.SHA256[:], r.Size).Scan(&id, &matches)
 	if err != nil {
-		return 0, err
+		return 0, databaseError("find_delivery", err)
 	}
 	if !matches {
 		return 0, storage.ErrFileConflict
@@ -58,7 +60,7 @@ func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.F
 		return key, storage.ErrFileNotFound
 	}
 	if err != nil {
-		return key, err
+		return key, databaseError("original", err, "meeting_id", meetingID)
 	}
 	return decodeFileKey(raw)
 }
@@ -78,7 +80,8 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 		return storage.StatusRecord{}, errors.New("PostgreSQL connection pool is not configured")
 	}
 	row := s.db.QueryRowContext(ctx, selectStatus+" WHERE m.id = $1", meetingID)
-	return scanStatus(row)
+	record, err := scanStatus(row)
+	return record, databaseError("status", err, "meeting_id", meetingID)
 }
 
 // List читает встречи вместе с их задачами, начиная с последних загрузок.
@@ -88,19 +91,19 @@ func (s *MetadataStore) List(ctx context.Context) ([]storage.StatusRecord, error
 	}
 	rows, err := s.db.QueryContext(ctx, selectStatus+" ORDER BY m.created_at DESC, m.id DESC")
 	if err != nil {
-		return nil, err
+		return nil, databaseError("list", err)
 	}
 	defer rows.Close()
 	var records []storage.StatusRecord
 	for rows.Next() {
 		record, err := scanStatus(rows)
 		if err != nil {
-			return nil, err
+			return nil, databaseError("list", err)
 		}
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, databaseError("list", err)
 	}
 	return records, nil
 }

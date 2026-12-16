@@ -45,7 +45,7 @@ func statusResponse(s meetings.MeetingStatus) meetingResponse {
 func (h handlers) list(w http.ResponseWriter, r *http.Request) {
 	items, err := h.recordings.List(r.Context())
 	if err != nil {
-		writeMeetingError(w, err)
+		writeMeetingError(w, err, "action", "list")
 		return
 	}
 	response := make([]meetingResponse, len(items))
@@ -63,7 +63,7 @@ func (h handlers) status(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := h.recordings.Status(r.Context(), id)
 	if err != nil {
-		writeMeetingError(w, err)
+		writeMeetingError(w, err, "action", "status", "meeting_id", id)
 		return
 	}
 	writeJSON(w, http.StatusOK, statusResponse(status))

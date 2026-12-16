@@ -1,10 +1,13 @@
 package meetings_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -47,6 +50,58 @@ func (m *taskMetadata) Status(context.Context, int64) (storage.StatusRecord, err
 		record.Summary = active
 	}
 	return record, nil
+}
+
+func TestTaskLogsIdentifyProviderWithoutContent(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, op := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {
+		task := worker.Task{ID: 73, MeetingID: 42, Attempt: 2, Operation: op}
+		metadata := &taskMetadata{current: task}
+		service := recordingService(t, meetings.RecordingConfig{
+			Metadata: metadata, Queue: startQueue{},
+			Files: memoryFiles{{1}: []byte("private audio"), {2}: []byte("private transcript")},
+			Speech: speechFunc(func(context.Context, io.Reader) (string, error) {
+				return "private result", fmt.Errorf("private token: %w", speech.ErrInvalidAudio)
+			}),
+			LLM: llmFunc(func(context.Context, string) (string, error) {
+				return "", meetings.TaskError("private provider response")
+			}),
+		})
+		output.Reset()
+		if err := service.HandleTask(context.Background(), task); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(output.String(), "private") {
+			t.Fatal("sensitive data in log")
+		}
+		want := "speech"
+		if op == worker.OperationSummarize {
+			want = "llm"
+		}
+		decoder := json.NewDecoder(&output)
+		var called, failed bool
+		for decoder.More() {
+			var event map[string]any
+			if err := decoder.Decode(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event["meeting_id"] != 42.0 || event["task_id"] != 73.0 || event["operation"] != string(op) || event["attempt"] != 2.0 {
+				t.Fatalf("missing task details: %v", event)
+			}
+			if event["msg"] == "provider called" && event["provider"] == want {
+				called = true
+			}
+			if event["level"] == "ERROR" && event["reason"] != nil {
+				failed = true
+			}
+		}
+		if !called || !failed {
+			t.Fatalf("%s: called=%v failed=%v", op, called, failed)
+		}
+	}
 }
 
 func TestTaskHandlerReopensInput(t *testing.T) {

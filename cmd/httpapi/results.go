@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
@@ -18,7 +19,7 @@ func (h handlers) result(op worker.Operation) http.HandlerFunc {
 		}
 		text, err := h.recordings.ReadResult(r.Context(), id, op)
 		if err != nil {
-			writeMeetingError(w, err)
+			writeMeetingError(w, err, "action", "read_result", "meeting_id", id, "operation", op)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -28,7 +29,7 @@ func (h handlers) result(op worker.Operation) http.HandlerFunc {
 	}
 }
 
-func writeMeetingError(w http.ResponseWriter, err error) {
+func writeMeetingError(w http.ResponseWriter, err error, fields ...any) {
 	status, code := http.StatusInternalServerError, "internal_error"
 	switch {
 	case errors.Is(err, storage.ErrMeetingNotFound):
@@ -45,6 +46,12 @@ func writeMeetingError(w http.ResponseWriter, err error) {
 		status, code = http.StatusServiceUnavailable, "provider_disabled"
 	case errors.Is(err, storage.ErrFileNotFound):
 		code = "file_unavailable"
+	}
+	log := slog.With(fields...)
+	if status == http.StatusInternalServerError {
+		log.Error("request failed", "reason", code)
+	} else {
+		log.Warn("request rejected", "reason", code)
 	}
 	writeJSON(w, status, map[string]string{"error": code})
 }
