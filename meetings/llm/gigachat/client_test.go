@@ -72,6 +72,8 @@ func TestSummarize(t *testing.T) {
 				body.Temperature == nil || *body.Temperature != 0 ||
 				body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, "договорённост") ||
 				!strings.Contains(body.Messages[0].Content, "до 60 слов") ||
+				!strings.Contains(body.Messages[0].Content, "Если договорённостей нет") ||
+				!strings.Contains(body.Messages[0].Content, "одним предложением") ||
 				body.Messages[1].Role != "user" || body.Messages[1].Content != text {
 				t.Fatalf("unexpected chat request: %+v", body)
 			}
