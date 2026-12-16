@@ -47,6 +47,7 @@ services:
       - RECORDING_TEMP_DIR
       - WORKER_CONCURRENCY
       - WORKER_POLL_INTERVAL
+      - WORKER_SHUTDOWN_TIMEOUT
       - FILE_STORE
       - FILE_STORE_DIR=/var/lib/meetings
       - S3_BUCKET

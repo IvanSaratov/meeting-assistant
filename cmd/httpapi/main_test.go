@@ -13,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
 type recordingStub struct {
@@ -123,6 +124,123 @@ func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
 	case <-stopped:
 	default:
 		t.Fatal("server returned before the worker stopped")
+	}
+}
+
+func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		open, mock := testPool(t)
+		db, err := open(context.Background(), postgres.Config{DSN: "host=test dbname=meetings"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		update := mock.ExpectExec("UPDATE processing_tasks")
+		if fail {
+			update.WillReturnError(errors.New("private database details"))
+		} else {
+			update.WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		app := application{
+			queue: postgres.NewMetadataStore(db),
+			worker: workerFunc(func(ctx context.Context) error {
+				<-ctx.Done()
+				return worker.ErrShutdownTimeout
+			}),
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err = app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
+		if !fail && err != nil || fail && (err == nil || strings.Contains(err.Error(), "private")) {
+			t.Fatalf("failed update = %t, got %v", fail, err)
+		}
+	}
+}
+
+func TestServeReportsUnexpectedWorkerCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := application{worker: workerFunc(func(context.Context) error { return context.Canceled })}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err = app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "worker") || ctx.Err() != nil {
+		t.Fatalf("expected worker failure, got %v", err)
+	}
+}
+
+func TestServeHTTPStopsBlockedRequestsOnTimeout(t *testing.T) {
+	for _, request := range []string{"POST /meetings", "GET /meetings/1/original"} {
+		t.Run(request, func(t *testing.T) { checkStalledRequest(t, request) })
+	}
+}
+
+func checkStalledRequest(t *testing.T, request string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	release := make(chan struct{})
+	defer close(release)
+	h := handlers{recordings: recordingStub{
+		accept: func(_ context.Context, _ string, src io.Reader) (int64, error) {
+			close(started)
+			_, err := io.ReadAll(src)
+			finished <- err
+			return 0, err
+		},
+		open: func(ctx context.Context, _ int64) (io.ReadCloser, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+			case <-release:
+				return nil, errors.New("test cleanup")
+			}
+			finished <- ctx.Err()
+			return nil, ctx.Err()
+		},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(ctx, listener, h, httpConfig{shutdownTimeout: 30 * time.Millisecond}) }()
+	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, request+" HTTP/1.1\r\nHost: localhost\r\nIdempotency-Key: stalled\r\nContent-Length: 4\r\n\r\na"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("request did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected shutdown timeout, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("HTTP shutdown blocked on the request")
+	}
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("request was not interrupted")
+		}
+	default:
+		t.Fatal("request still running after HTTP shutdown")
 	}
 }
 

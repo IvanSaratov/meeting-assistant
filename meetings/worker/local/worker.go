@@ -15,6 +15,8 @@ type Config struct {
 	Concurrency int
 	// PollInterval задаёт паузу после пустого ответа очереди. По умолчанию одна секунда.
 	PollInterval time.Duration
+	// ShutdownTimeout даёт взятым задачам время на завершение. Ноль отменяет их сразу.
+	ShutdownTimeout time.Duration
 }
 
 // Worker обрабатывает задачи пулом горутин. Экземпляр создаётся через NewWorker.
@@ -35,8 +37,8 @@ func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task)
 	if queue == nil || handle == nil {
 		return nil, errors.New("task queue and handler are required")
 	}
-	if cfg.Concurrency < 0 || cfg.PollInterval < 0 {
-		return nil, errors.New("concurrency and poll interval must be non-negative")
+	if cfg.Concurrency < 0 || cfg.PollInterval < 0 || cfg.ShutdownTimeout < 0 {
+		return nil, errors.New("worker settings must be non-negative")
 	}
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = 1
@@ -47,8 +49,8 @@ func NewWorker(queue worker.TaskQueue, handle func(context.Context, worker.Task)
 	return &Worker{queue: queue, handle: handle, config: cfg}, nil
 }
 
-// Run блокируется до остановки всех исполнителей. Отмена контекста или ошибка
-// очереди либо обработчика отменяет контекст пула.
+// Run ждёт выхода всех исполнителей. При отмене сразу прекращает опрос очереди.
+// Ошибка очереди или обработчика останавливает весь пул без ожидания таймаута.
 func (w *Worker) Run(ctx context.Context) error {
 	if w == nil || w.queue == nil {
 		return errors.New("local worker is not configured")
@@ -61,8 +63,15 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	defer w.running.Unlock()
 
-	poolCtx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
+	pollCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	taskParent := ctx
+	if w.config.ShutdownTimeout > 0 {
+		taskParent = context.WithoutCancel(ctx)
+	}
+	taskCtx, cancelTasks := context.WithCancelCause(taskParent)
+	defer cancelTasks(nil)
+
 	// Только один свободный исполнитель опрашивает очередь, в том числе когда она пуста.
 	pollTurn := make(chan struct{}, 1)
 	pollTurn <- struct{}{}
@@ -71,31 +80,41 @@ func (w *Worker) Run(ctx context.Context) error {
 		pool.Add(1)
 		go func() {
 			defer pool.Done()
-			stop(w.work(poolCtx, pollTurn))
+			if err := w.work(pollCtx, taskCtx, pollTurn); err != nil {
+				cancelTasks(err)
+				stop()
+			}
 		}()
 	}
-	pool.Wait()
-	// Внешняя отмена во время остановки не должна скрыть первую ошибку пула.
-	cause := context.Cause(poolCtx)
-	if err := ctx.Err(); err != nil && errors.Is(cause, context.Cause(ctx)) {
-		return err
+
+	<-pollCtx.Done()
+	if w.config.ShutdownTimeout > 0 && taskCtx.Err() == nil {
+		timer := time.AfterFunc(w.config.ShutdownTimeout, func() { cancelTasks(worker.ErrShutdownTimeout) })
+		defer timer.Stop()
 	}
-	return cause
+	pool.Wait()
+	if cause := context.Cause(taskCtx); cause != nil && !errors.Is(cause, context.Cause(ctx)) {
+		return cause
+	}
+	return ctx.Err()
 }
 
-func (w *Worker) work(ctx context.Context, pollTurn chan struct{}) error {
+func (w *Worker) work(pollCtx, taskCtx context.Context, pollTurn chan struct{}) error {
 	for {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-pollCtx.Done():
+			return nil
 		case <-pollTurn:
 		}
-		task, err := w.next(ctx)
+		task, err := w.next(pollCtx)
 		if err != nil {
+			if pollCtx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		pollTurn <- struct{}{}
-		if err := w.handle(ctx, task); err != nil {
+		if err := w.handle(taskCtx, task); err != nil {
 			return err
 		}
 	}

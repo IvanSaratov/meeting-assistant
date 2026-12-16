@@ -11,6 +11,9 @@ type Worker interface {
 	Run(ctx context.Context) error
 }
 
+// ErrShutdownTimeout означает, что взятые задачи пришлось прервать при остановке.
+var ErrShutdownTimeout = errors.New("worker shutdown timed out")
+
 // Operation задаёт вид обработки встречи.
 type Operation string
 

@@ -13,7 +13,7 @@ import (
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
 
-// FailInterruptedTasks вызывается при старте единственного экземпляра до запуска воркеров.
+// FailInterruptedTasks вызывается только при остановленном пуле единственного экземпляра.
 func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL connection pool is not configured")

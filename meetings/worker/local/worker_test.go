@@ -119,6 +119,7 @@ func TestNewWorkerConfiguration(t *testing.T) {
 		{"missing_handler", valid, empty, nil},
 		{"negative_limit", local.Config{Concurrency: -1}, empty, handle},
 		{"negative_interval", local.Config{PollInterval: -1}, empty, handle},
+		{"negative_shutdown_timeout", local.Config{ShutdownTimeout: -1}, empty, handle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := local.NewWorker(tc.queue, tc.handle, tc.cfg)
@@ -256,12 +257,71 @@ func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
 	cancel, done := startWorker(t, queue, func(context.Context, worker.Task) error {
 		t.Error("handler called with an empty queue")
 		return nil
-	}, local.Config{Concurrency: 3, PollInterval: time.Hour})
+	}, local.Config{Concurrency: 3, PollInterval: time.Hour, ShutdownTimeout: time.Hour})
 	receive(t, polled)
 	cancel()
 	waitForExit(t, done, context.Canceled)
 	if n := polls.Load(); n != 1 {
 		t.Errorf("empty queue polled %d times before cancellation, want 1", n)
+	}
+}
+
+func TestShutdownFinishesClaimedTasksWithoutTakingMore(t *testing.T) {
+	q := &memoryQueue{tasks: []worker.Task{{ID: 1}, {ID: 2}, {ID: 3}}}
+	started := make(chan int64, 3)
+	release := make(chan struct{})
+	handle := func(ctx context.Context, task worker.Task) error {
+		started <- task.ID
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		if err := ctx.Err(); err != nil {
+			t.Errorf("task %d canceled during grace period: %v", task.ID, err)
+		}
+		return nil
+	}
+	cancel, done := startWorker(t, q, handle, local.Config{Concurrency: 2, ShutdownTimeout: time.Second})
+	receive(t, started)
+	receive(t, started)
+	cancel()
+	close(release)
+	waitForExit(t, done, context.Canceled)
+	if q.next != 2 {
+		t.Fatalf("claimed %d tasks, want 2", q.next)
+	}
+}
+
+func TestShutdownCancelsOverdueTaskAndWaitsForExit(t *testing.T) {
+	const timeout = 30 * time.Millisecond
+	q := &memoryQueue{tasks: []worker.Task{{ID: 1}, {ID: 2}}}
+	started := make(chan struct{})
+	stopping := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	cancel, done := startWorker(t, q, func(ctx context.Context, task worker.Task) error {
+		close(started)
+		<-ctx.Done()
+		close(stopping)
+		<-release
+		return ctx.Err()
+	}, local.Config{ShutdownTimeout: timeout})
+	receive(t, started)
+	before := time.Now()
+	cancel()
+	receive(t, stopping)
+	if elapsed := time.Since(before); elapsed < timeout {
+		t.Fatalf("task canceled after %v, want at least %v", elapsed, timeout)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("worker returned before handler exit: %v", err)
+	default:
+	}
+	release <- struct{}{}
+	waitForExit(t, done, worker.ErrShutdownTimeout)
+	if q.next != 1 {
+		t.Fatalf("claimed %d tasks, want 1", q.next)
 	}
 }
 
@@ -299,7 +359,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 				<-release
 				return ctx.Err()
 			}
-			cancel, done := startWorker(t, queue, handle, local.Config{Concurrency: 2})
+			cancel, done := startWorker(t, queue, handle, local.Config{Concurrency: 2, ShutdownTimeout: time.Hour})
 			receive(t, stopping)
 			if source == "handler" {
 				// Ошибка уже остановила пул. Отмена при ожидании второго обработчика

@@ -71,6 +71,7 @@ func loadConfig(get func(string) string) (config, error) {
 		}
 	}
 	cfg.http = httpConfig{addr: get("HTTP_ADDR"), headerTimeout: 5 * time.Second, shutdownTimeout: 5 * time.Second}
+	cfg.worker.ShutdownTimeout = 5 * time.Second
 	if cfg.http.addr == "" {
 		cfg.http.addr = "127.0.0.1:8080"
 	}
@@ -95,6 +96,7 @@ func loadConfig(get func(string) string) (config, error) {
 		{"HTTP_SHUTDOWN_TIMEOUT", &cfg.http.shutdownTimeout},
 		{"DATABASE_CONNECT_TIMEOUT", &cfg.database.ConnectTimeout},
 		{"WORKER_POLL_INTERVAL", &cfg.worker.PollInterval},
+		{"WORKER_SHUTDOWN_TIMEOUT", &cfg.worker.ShutdownTimeout},
 		{"SPEECH_TIMEOUT", &cfg.recordings.SpeechTimeout},
 		{"LLM_TIMEOUT", &cfg.recordings.LLMTimeout},
 	} {

@@ -14,7 +14,9 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -174,17 +176,28 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 	ctx, stop := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() {
-		var workerErr error
-		if err := app.worker.Run(ctx); err != nil && !errors.Is(err, ctx.Err()) {
-			workerErr = errors.New("background worker failed")
+		err := app.worker.Run(ctx)
+		if err != nil && errors.Is(err, ctx.Err()) {
+			err = nil
 		}
 		stop()
-		workerDone <- workerErr
+		workerDone <- err
 	}()
 
 	httpErr := serveHTTP(ctx, listener, handlers{recordings: app.recordings}, cfg)
 	stop()
-	return errors.Join(httpErr, <-workerDone)
+	workerErr := <-workerDone
+	if errors.Is(workerErr, worker.ErrShutdownTimeout) {
+		// Все обработчики вышли. В processing остались только прерванные задачи.
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := app.queue.FailInterruptedTasks(cleanup); err != nil {
+			return errors.Join(httpErr, errors.New("cannot mark interrupted tasks on shutdown"))
+		}
+	} else if workerErr != nil {
+		return errors.Join(httpErr, errors.New("background worker failed"))
+	}
+	return httpErr
 }
 
 func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpConfig) error {
@@ -192,27 +205,40 @@ func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpC
 		return listener.Close()
 	}
 
+	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	var connections sync.WaitGroup
 	server := &http.Server{
 		Handler:           h.routes(),
 		ReadHeaderTimeout: cfg.headerTimeout,
+		BaseContext:       func(net.Listener) context.Context { return requests },
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				connections.Add(1)
+			case http.StateClosed, http.StateHijacked:
+				connections.Done()
+			}
+		},
 	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
 
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.Serve(listener) }()
-
+	var err error
 	select {
-	case err := <-serveErr:
-		return err
+	case err = <-serveDone:
 	case <-ctx.Done():
-		// Контекст процесса уже отменён. Даём активным запросам время завершиться.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
-		defer cancel()
-		shutdownErr := server.Shutdown(shutdownCtx)
-		// Ждём закрытия слушателя, даже если отмена пришла при запуске.
-		err := <-serveErr
-		if errors.Is(err, http.ErrServerClosed) {
-			return shutdownErr
+		err = server.Shutdown(shutdownCtx)
+		cancel()
+		if serveErr := <-serveDone; !errors.Is(serveErr, http.ErrServerClosed) {
+			err = errors.Join(err, serveErr)
 		}
-		return errors.Join(shutdownErr, err)
 	}
+	// Serve уже вышел. Прерываем оставшиеся обращения к хранилищу и чтение тела запроса.
+	cancelRequests()
+	if err != nil {
+		err = errors.Join(err, server.Close())
+	}
+	connections.Wait()
+	return err
 }
