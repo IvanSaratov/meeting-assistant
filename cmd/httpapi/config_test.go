@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,8 @@ func TestReadEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("GIGACHAT_AUTHORIZATION_KEY", "")
-	get, err := readEnv(path)
+	t.Setenv("HTTP_CONFIG", "")
+	get, err := readSettings(nil, path, io.Discard)
 	if err != nil || get("HTTP_ADDR") != ":9090" {
 		t.Fatal("expected environment-only startup")
 	}
@@ -26,7 +28,7 @@ func TestReadEnv(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	get, err = readEnv(path)
+	get, err = readSettings(nil, path, io.Discard)
 	if err != nil || get("HTTP_ADDR") != ":9090" || get("GIGACHAT_AUTHORIZATION_KEY") != "" ||
 		get("LOCAL_TEST_SETTING") != "value $1" {
 		t.Fatal("environment must override file settings, including explicitly empty values")
@@ -37,7 +39,7 @@ func TestReadEnv(t *testing.T) {
 	if err := os.WriteFile(path, []byte("INVALID! private\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readEnv(path); err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "private") {
+	if _, err := readSettings(nil, path, io.Discard); err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "private") {
 		t.Fatal("expected a safe .env parse error")
 	}
 }
@@ -123,7 +125,10 @@ func TestConfigErrorsHideValues(t *testing.T) {
 		{"WORKER_POLL_INTERVAL", "0s"}, {"WORKER_POLL_INTERVAL", "private"},
 		{"WORKER_SHUTDOWN_TIMEOUT", "0s"}, {"WORKER_SHUTDOWN_TIMEOUT", "-1s"}, {"WORKER_SHUTDOWN_TIMEOUT", "private"},
 		{"HTTP_READ_HEADER_TIMEOUT", "private"}, {"HTTP_SHUTDOWN_TIMEOUT", "0s"},
-		{"RECORDING_MAX_BYTES", "-1"}, {"RECORDING_MAX_BYTES", "private"},
+		{"RECORDING_MAX_MB", "-1"}, {"RECORDING_MAX_MB", "8796093022208"}, {"RECORDING_MAX_MB", "private"},
+		{"RECORDING_MAX_BYTES", "-1"}, {"MEETING_DESCRIPTION_LENGTH", "0"},
+		{"WORKER_CLEANUP_TIMEOUT", "-1s"}, {"UI_LIST_POLL_INTERVAL", "1h1d"}, {"UI_STATUS_POLL_INTERVAL", "1ns"},
+		{"UI_LIST_POLL_INTERVAL", "999h"},
 		{"RECORDING_TEMP_DIR", filepath.Join(t.TempDir(), "private")},
 		{"SPEECH_TIMEOUT", "0s"}, {"LLM_TIMEOUT", "private"},
 		{"SPEECH_PROVIDER", "private"}, {"LLM_PROVIDER", "private"},

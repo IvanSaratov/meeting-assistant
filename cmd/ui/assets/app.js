@@ -6,6 +6,8 @@ import { request, selectedID, statusLabel, isBusy, processMeeting, operationChan
 const $ = selector => document.querySelector(selector)
 const mobile = matchMedia('(max-width: 760px)')
 const selection = new URLSearchParams(location.search).get('meeting')
+const statusPollMs = Number(document.body.dataset.statusPollMs)
+const listPollMs = Number(document.body.dataset.listPollMs)
 const shortDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long', timeStyle: 'medium' })
 
@@ -100,8 +102,8 @@ async function loadList() {
       showMeeting(selected)
       if (first) $('#list [aria-current]')?.scrollIntoView({ block: 'nearest' })
     }
-    if (selected && isBusy(selected)) timer = setTimeout(checkStatus, 1500)
-    else if (list.some(isBusy)) timer = setTimeout(loadList, 4000)
+    if (selected && isBusy(selected)) timer = setTimeout(checkStatus, statusPollMs)
+    else if (list.some(isBusy)) timer = setTimeout(loadList, listPollMs)
   } catch (error) {
     if (version !== revision) return
     if ($('.workspace').hidden) {
@@ -143,7 +145,7 @@ async function checkStatus() {
     showMeeting(status)
     const badge = $('#list [aria-current] .state')
     if (badge) showStatus(badge, status)
-    if (isBusy(status)) timer = setTimeout(checkStatus, 1500)
+    if (isBusy(status)) timer = setTimeout(checkStatus, statusPollMs)
     else loadList()
   } catch (error) {
     if (version !== revision) return

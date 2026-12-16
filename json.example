@@ -1,0 +1,39 @@
+{
+  "http_addr": "127.0.0.1:8080",
+  "http_read_header_timeout": "5s",
+  "http_shutdown_timeout": "5s",
+
+  "database_url": "postgres://meetings@127.0.0.1:5432/meetings?sslmode=disable",
+  "database_connect_timeout": "5s",
+  "database_max_open_conns": 10,
+
+  "recording_max_mb": 256,
+  "recording_temp_dir": "",
+  "meeting_description_length": 160,
+
+  "worker_concurrency": 1,
+  "worker_poll_interval": "1s",
+  "worker_shutdown_timeout": "5s",
+  "worker_cleanup_timeout": "1s",
+
+  "file_store": "postgres",
+  "file_store_dir": "",
+  "s3_bucket": "",
+  "s3_region": "",
+  "s3_endpoint": "",
+  "s3_use_path_style": false,
+
+  "speech_provider": "off",
+  "speech_timeout": "30m",
+  "whisper_binary": "",
+  "whisper_model": "",
+  "gigaam_binary": "",
+
+  "llm_provider": "off",
+  "llm_timeout": "2m",
+  "gigachat_model": "GigaChat-3-Ultra",
+  "gigachat_root_ca_pem": "",
+
+  "ui_status_poll_interval": "1500ms",
+  "ui_list_poll_interval": "4s"
+}

@@ -35,6 +35,9 @@ type RecordingConfig struct {
 	LLMTimeout time.Duration
 	// MaxBytes ограничивает размер оригинала. По умолчанию 256 МиБ.
 	MaxBytes int64
+	// DescriptionLength ограничивает описание в списке встреч, включая многоточие.
+	// По умолчанию показываем до 160 символов.
+	DescriptionLength int
 	// В TempDir должно хватить места для всех одновременно загружаемых файлов.
 	TempDir string
 }
@@ -54,6 +57,12 @@ func NewRecordingService(config RecordingConfig) (*RecordingService, error) {
 	}
 	if config.MaxBytes < 0 {
 		return nil, errors.New("recording size limit must be non-negative")
+	}
+	if config.DescriptionLength < 0 {
+		return nil, errors.New("description length must be non-negative")
+	}
+	if config.DescriptionLength == 0 {
+		config.DescriptionLength = 160
 	}
 	if config.SpeechTimeout < 0 {
 		return nil, errors.New("speech timeout must be non-negative")

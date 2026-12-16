@@ -80,17 +80,17 @@ func TestListReadsOnlySummaryPrefix(t *testing.T) {
 	}
 	files := &listFile{Reader: strings.NewReader(strings.Repeat("📅", 10000))}
 	service := recordingService(t, meetings.RecordingConfig{
-		Metadata: listMetadata{records: []storage.StatusRecord{record}}, Files: files,
+		Metadata: listMetadata{records: []storage.StatusRecord{record}}, Files: files, DescriptionLength: 12,
 	})
 	got, err := service.List(context.Background())
-	if err != nil || len(got) != 1 || got[0].Description != strings.Repeat("📅", 159)+"…" {
+	if err != nil || len(got) != 1 || got[0].Description != strings.Repeat("📅", 11)+"…" {
 		t.Fatalf("got %+v, %v; want a shortened summary", got, err)
 	}
 	if len(files.opened) != 1 || files.opened[0] != record.Summary.ResultKey || !files.closed {
 		t.Fatalf("opened %v, closed %t; want only the summary opened and closed", files.opened, files.closed)
 	}
-	if n := files.Size() - int64(files.Len()); n > 644 {
-		t.Errorf("read %d bytes for a description, want at most 644", n)
+	if n := files.Size() - int64(files.Len()); n > 52 {
+		t.Errorf("read %d bytes for a description, want at most 52", n)
 	}
 }
 

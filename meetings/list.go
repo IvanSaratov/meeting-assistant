@@ -57,13 +57,12 @@ func (s *RecordingService) description(ctx context.Context, record storage.Statu
 		return "", err
 	}
 	defer file.Close()
-	return descriptionLine(recordingReader{ctx, file})
+	return descriptionLine(recordingReader{ctx, file}, s.config.DescriptionLength)
 }
 
 // Несколько пробелов и переносов подряд считаем за один пробел.
-func descriptionLine(src io.Reader) (string, error) {
-	const limit = 160
-	reader := bufio.NewReaderSize(src, (limit+1)*utf8.UTFMax)
+func descriptionLine(src io.Reader, limit int) (string, error) {
+	reader := bufio.NewReaderSize(src, (min(limit, 1024)+1)*utf8.UTFMax)
 	var text []rune
 	space := false
 	for len(text) <= limit {

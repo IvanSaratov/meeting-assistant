@@ -3,3 +3,6 @@
 .env
 .env.*
 !.env.example
+/server.json
+/meetings.json
+/infra/compose.override.yaml

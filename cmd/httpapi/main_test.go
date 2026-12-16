@@ -171,7 +171,8 @@ func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
 			update.WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(1, 2, "transcribe", 1))
 		}
 		app := application{
-			queue: postgres.NewMetadataStore(db),
+			queue:          postgres.NewMetadataStore(db),
+			cleanupTimeout: time.Second,
 			worker: workerFunc(func(ctx context.Context) error {
 				<-ctx.Done()
 				return worker.ErrShutdownTimeout

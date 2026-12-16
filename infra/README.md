@@ -16,7 +16,19 @@ Compose запускает PostgreSQL, применяет SQL из `../migration
 
 Чтобы передать настройки из корневого [`.env`](../.env.example), выполните из `infra/` команду `docker compose --env-file ../.env up --build --wait`. Переменные окружения имеют приоритет. Для связи внутри сети Compose задаёт свои `HTTP_ADDR`, `DATABASE_URL` и `PGPASSWORD`. За порт на хосте отвечает `HTTP_PORT`, за пароль базы — `POSTGRES_PASSWORD`.
 
-В режиме `FILE_STORE=disk` Compose задаёт `FILE_STORE_DIR=/var/lib/meetings` и сохраняет файлы в томе `meeting-files`. Остальные пути должны работать внутри контейнера. В образе нет локальных движков распознавания с Mac. Для проверки без них используйте `SPEECH_PROVIDER=test` и `LLM_PROVIDER=test`.
+В режиме `FILE_STORE=disk` Compose задаёт `FILE_STORE_DIR=/var/lib/meetings` и сохраняет файлы в томе `meeting-files`. Остальные пути должны работать внутри контейнера. В образе нет локальных движков распознавания с Mac. Для [проверки на контрольном файле](../README.md#проверка-без-моделей-и-ключей) используйте `SPEECH_PROVIDER=test` и `LLM_PROVIDER=test`.
+
+Чтобы загрузить настройки из JSON, подключите файл к контейнеру только для чтения. Например, сохраните в `infra/compose.override.yaml` следующие настройки для [примера из корня проекта](../json.example).
+
+```yaml
+services:
+  httpapi:
+    volumes:
+      - ../json.example:/etc/meetings.json:ro
+    command: ["--config", "/etc/meetings.json"]
+```
+
+Вместо `--config` можно передать `HTTP_CONFIG` с путём внутри контейнера. Значения переменных окружения контейнера имеют приоритет над JSON.
 
 ## Остановка
 

@@ -5,7 +5,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 )
+
+func TestWebPollIntervals(t *testing.T) {
+	h := handlers{pollIntervals: ui.PollIntervals{Status: 750 * time.Millisecond, List: 7 * time.Second}}
+	w := httptest.NewRecorder()
+	h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?meeting=42", nil))
+	page := w.Body.String()
+	if !strings.Contains(page, `data-status-poll-ms="750"`) || !strings.Contains(page, `data-list-poll-ms="7000"`) {
+		t.Fatal("missing configured poll intervals")
+	}
+}
 
 func TestWebFiles(t *testing.T) {
 	routes := handlers{}.routes()

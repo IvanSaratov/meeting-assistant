@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,13 +28,18 @@ import (
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	get, err := readEnv(".env")
-	if err == nil {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = run(ctx, get, postgres.Open, net.Listen)
-		stop()
+	get, err := readSettings(os.Args[1:], ".env", os.Stdout)
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = run(ctx, get, postgres.Open, net.Listen)
+	stop()
 	if err != nil {
 		slog.Error("HTTP server failed", "error", err)
 		os.Exit(1)
@@ -76,9 +82,11 @@ func run(
 }
 
 type application struct {
-	recordings *meetings.RecordingService
-	queue      *postgres.MetadataStore
-	worker     worker.Worker
+	recordings     *meetings.RecordingService
+	queue          *postgres.MetadataStore
+	worker         worker.Worker
+	cleanupTimeout time.Duration
+	pollIntervals  ui.PollIntervals
 }
 
 func newApplication(db *sql.DB, cfg config, get func(string) string) (*application, error) {
@@ -98,11 +106,15 @@ func newApplication(db *sql.DB, cfg config, get func(string) string) (*applicati
 	if err != nil {
 		return nil, err
 	}
-	return &application{recordings: recordings, queue: store, worker: pool}, nil
+	return &application{
+		recordings: recordings, queue: store, worker: pool,
+		cleanupTimeout: cfg.cleanupTimeout, pollIntervals: cfg.pollIntervals,
+	}, nil
 }
 
 type handlers struct {
-	recordings interface {
+	pollIntervals ui.PollIntervals
+	recordings    interface {
 		AcceptRecording(context.Context, string, io.Reader) (int64, error)
 		OpenRecording(context.Context, int64) (io.ReadCloser, error)
 		List(context.Context) ([]meetings.MeetingListItem, error)
@@ -174,7 +186,7 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 
 func (h handlers) routes() http.Handler {
 	mux := http.NewServeMux()
-	ui.Register(mux)
+	h.pollIntervals.Register(mux)
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /meetings", h.upload)
 	mux.HandleFunc("GET /meetings", h.list)
@@ -220,13 +232,13 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 		workerDone <- err
 	}()
 
-	httpErr := serveHTTP(ctx, listener, handlers{recordings: app.recordings}, cfg)
+	httpErr := serveHTTP(ctx, listener, handlers{recordings: app.recordings, pollIntervals: app.pollIntervals}, cfg)
 	stop()
 	workerErr := <-workerDone
 	if errors.Is(workerErr, worker.ErrShutdownTimeout) {
 		slog.Warn("worker shutdown timed out")
 		// Все обработчики вышли. В processing остались только прерванные задачи.
-		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		cleanup, cancel := context.WithTimeout(context.Background(), app.cleanupTimeout)
 		defer cancel()
 		if err := app.queue.FailInterruptedTasks(cleanup); err != nil {
 			return errors.Join(httpErr, errors.New("cannot mark interrupted tasks on shutdown"))

@@ -3,14 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/joho/godotenv"
-
+	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm/gigachat"
@@ -22,30 +21,18 @@ import (
 )
 
 type config struct {
-	http       httpConfig
-	database   postgres.Config
-	recordings meetings.RecordingConfig
-	worker     local.Config
+	http           httpConfig
+	database       postgres.Config
+	recordings     meetings.RecordingConfig
+	worker         local.Config
+	cleanupTimeout time.Duration
+	pollIntervals  ui.PollIntervals
 }
 
 type httpConfig struct {
 	addr            string
 	headerTimeout   time.Duration
 	shutdownTimeout time.Duration
-}
-
-func readEnv(path string) (func(string) string, error) {
-	// Не экспортируем секреты из файла в окружение дочерних процессов.
-	file, err := godotenv.Read(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, errors.New("cannot read or parse .env")
-	}
-	return func(name string) string {
-		if value, ok := os.LookupEnv(name); ok {
-			return value
-		}
-		return file[name]
-	}, nil
 }
 
 func loadConfig(get func(string) string) (config, error) {
@@ -61,6 +48,7 @@ func loadConfig(get func(string) string) (config, error) {
 	}{
 		{"DATABASE_MAX_OPEN_CONNS", &cfg.database.MaxOpenConns},
 		{"WORKER_CONCURRENCY", &cfg.worker.Concurrency},
+		{"MEETING_DESCRIPTION_LENGTH", &cfg.recordings.DescriptionLength},
 	} {
 		if value := get(setting.name); value != "" {
 			n, err := strconv.Atoi(value)
@@ -72,6 +60,7 @@ func loadConfig(get func(string) string) (config, error) {
 	}
 	cfg.http = httpConfig{addr: get("HTTP_ADDR"), headerTimeout: 5 * time.Second, shutdownTimeout: 5 * time.Second}
 	cfg.worker.ShutdownTimeout = 5 * time.Second
+	cfg.cleanupTimeout = time.Second
 	if cfg.http.addr == "" {
 		cfg.http.addr = "127.0.0.1:8080"
 	}
@@ -81,7 +70,14 @@ func loadConfig(get func(string) string) (config, error) {
 			return config{}, errors.New("RECORDING_TEMP_DIR must be an existing directory")
 		}
 	}
-	if value := get("RECORDING_MAX_BYTES"); value != "" {
+	if value := get("RECORDING_MAX_MB"); value != "" {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n <= 0 || n > math.MaxInt64>>20 {
+			return config{}, errors.New("укажите положительный размер RECORDING_MAX_MB в МиБ")
+		}
+		cfg.recordings.MaxBytes = n << 20
+	} else if value := get("RECORDING_MAX_BYTES"); value != "" {
+		// В старых .env лимит уже задан в байтах.
 		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || n <= 0 {
 			return config{}, errors.New("RECORDING_MAX_BYTES must be a positive integer")
@@ -97,13 +93,20 @@ func loadConfig(get func(string) string) (config, error) {
 		{"DATABASE_CONNECT_TIMEOUT", &cfg.database.ConnectTimeout},
 		{"WORKER_POLL_INTERVAL", &cfg.worker.PollInterval},
 		{"WORKER_SHUTDOWN_TIMEOUT", &cfg.worker.ShutdownTimeout},
+		{"WORKER_CLEANUP_TIMEOUT", &cfg.cleanupTimeout},
+		{"UI_STATUS_POLL_INTERVAL", &cfg.pollIntervals.Status},
+		{"UI_LIST_POLL_INTERVAL", &cfg.pollIntervals.List},
 		{"SPEECH_TIMEOUT", &cfg.recordings.SpeechTimeout},
 		{"LLM_TIMEOUT", &cfg.recordings.LLMTimeout},
 	} {
 		if value := get(setting.name); value != "" {
 			d, err := time.ParseDuration(value)
 			if err != nil || d <= 0 {
-				return config{}, fmt.Errorf("%s must be a positive duration", setting.name)
+				return config{}, fmt.Errorf("для %s укажите положительную длительность, например 5s", setting.name)
+			}
+			// setTimeout принимает задержку в миллисекундах в пределах int32.
+			if strings.HasPrefix(setting.name, "UI_") && (d < time.Millisecond || d > math.MaxInt32*time.Millisecond) {
+				return config{}, fmt.Errorf("%s должен быть от 1ms до 2147483647ms", setting.name)
 			}
 			*setting.dst = d
 		}
