@@ -1,4 +1,3 @@
-// Package ui содержит встроенный веб-клиент.
 package ui
 
 import (
