@@ -16,7 +16,11 @@ import (
 func TestRejectedCommandLog(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	logger, err := newLogger(&logs, "warn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.SetDefault(logger)
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	h := handlers{recordings: recordingStub{start: func(context.Context, int64, worker.Operation) (meetings.StartResult, error) {
 		return meetings.StartResult{}, fmt.Errorf("private: %w", meetings.ErrProviderDisabled)

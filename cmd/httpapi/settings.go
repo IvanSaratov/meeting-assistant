@@ -21,6 +21,7 @@ var serverOptions = map[string]string{
 	"http_addr":                  "Адрес HTTP-сервера",
 	"http_read_header_timeout":   "Время чтения заголовков запроса",
 	"http_shutdown_timeout":      "Время на остановку HTTP-сервера",
+	"log_level":                  "Уровень журнала (debug, info, warn, error)",
 	"database_url":               "URL PostgreSQL без пароля",
 	"database_connect_timeout":   "Время подключения к PostgreSQL",
 	"database_max_open_conns":    "Максимум открытых соединений с PostgreSQL",

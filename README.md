@@ -28,12 +28,14 @@ go run ./cmd/httpapi --help
 |---|---|---|
 | `GIGACHAT_MODEL` | `gigachat_model` | `--gigachat-model` |
 | `GIGACHAT_SCOPE` | `gigachat_scope` | `--gigachat-scope` |
+| `LOG_LEVEL` | `log_level` | `--log-level` |
 | `RECORDING_MAX_MB` | `recording_max_mb` | `--recording-max-mb` |
 
 - Если основные настройки лежат в JSON, оставьте в `.env` только секреты и нужные переопределения. Даже пустое значение в окружении или `.env` перекрывает поле JSON.
 - Только через окружение и `.env` задаются `PGPASSWORD`, `GIGACHAT_AUTHORIZATION_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` и `S3_SESSION_TOKEN`. В JSON и флагах укажите URL PostgreSQL без пароля.
 - Время задавайте с единицами, например `5s`, `4m`, `1h`, `1m30s` или `250ms`. Интервалы обновления веб-интерфейса должны быть от 1 до 2 147 483 647 мс.
 - Лимит записи по умолчанию — 256 МиБ. Для старых конфигураций поддерживается `RECORDING_MAX_BYTES` в байтах. При переходе замените `RECORDING_MAX_BYTES=268435456` на `RECORDING_MAX_MB=256`.
+- Журнал сервера пишется в stderr в формате JSON. Уровни — `debug`, `info` (по умолчанию), `warn` и `error`.
 
 ### Распознавание и выжимка
 

@@ -2,6 +2,7 @@
   "http_addr": "127.0.0.1:8080",
   "http_read_header_timeout": "5s",
   "http_shutdown_timeout": "5s",
+  "log_level": "info",
 
   "database_url": "postgres://meetings@127.0.0.1:5432/meetings?sslmode=disable",
   "database_connect_timeout": "5s",

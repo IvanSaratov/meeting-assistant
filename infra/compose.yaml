@@ -40,6 +40,7 @@ services:
       - DATABASE_URL=host=postgres user=meetings dbname=meetings sslmode=disable
       - PGPASSWORD=${POSTGRES_PASSWORD:-meetings}
       - HTTP_CONFIG
+      - LOG_LEVEL
       - HTTP_READ_HEADER_TIMEOUT
       - HTTP_SHUTDOWN_TIMEOUT
       - DATABASE_CONNECT_TIMEOUT

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -53,6 +54,33 @@ func (s recordingStub) OpenRecording(ctx context.Context, id int64) (io.ReadClos
 
 func (s recordingStub) AcceptRecording(ctx context.Context, key string, src io.Reader) (int64, error) {
 	return s.accept(ctx, key, src)
+}
+
+func TestLogLevel(t *testing.T) {
+	var output bytes.Buffer
+	log, err := newLogger(&output, "DEBUG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Debug("ready")
+	log.Error("failed")
+	if !strings.Contains(output.String(), `"level":"DEBUG"`) || !strings.Contains(output.String(), `"level":"ERROR"`) ||
+		strings.Contains(output.String(), "stacktrace") {
+		t.Fatal("expected debug and error events without stack traces")
+	}
+	output.Reset()
+	log, err = newLogger(&output, "warn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Info("skipped")
+	log.Warn("included")
+	if strings.Contains(output.String(), "skipped") || !strings.Contains(output.String(), "included") {
+		t.Fatal("expected only warnings and errors")
+	}
+	if _, err := newLogger(&output, "private"); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatal("expected a safe LOG_LEVEL error")
+	}
 }
 
 func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
