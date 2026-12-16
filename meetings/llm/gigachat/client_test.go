@@ -90,7 +90,7 @@ func runChat(t *testing.T, cfg Config, text string, steps ...chatStep) (string, 
 		}
 		step := steps[0]
 		steps = steps[1:]
-		want := []chatMessage{{"system", step.instruction}, {"user", step.input}}
+		want := []chatMessage{{"system", strings.TrimSpace(step.instruction)}, {"user", step.input}}
 		if !slices.Equal(body.Messages, want) {
 			t.Fatalf("unexpected messages for input %.30q", step.input)
 		}

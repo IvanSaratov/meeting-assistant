@@ -39,6 +39,8 @@ go run ./cmd/httpapi --help
 
 По умолчанию оба провайдера отключены (`off`). Можно загружать записи и читать готовые результаты. Для локального распознавания выберите [whispercpp](meetings/speech/whispercpp/README.md) или [gigaam](meetings/speech/gigaam/README.md). Для выжимки через GigaChat задайте `LLM_PROVIDER=gigachat`, ключ и соответствующий ему `GIGACHAT_SCOPE`. Сервер передаст в GigaChat текст расшифровки.
 
+Инструкции для [выжимки](meetings/llm/gigachat/prompts/summary.txt), [заметок по фрагментам](meetings/llm/gigachat/prompts/notes.txt) и [объединения заметок](meetings/llm/gigachat/prompts/merge.txt) встраиваются в программу при сборке. После их правки пересоберите сервер.
+
 ### Проверка без моделей и ключей
 
 Для проверки используйте отдельную базу PostgreSQL с применёнными миграциями. Укажите её адрес в `DATABASE_URL` и запустите сервер из корня проекта.
