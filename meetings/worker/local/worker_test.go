@@ -3,7 +3,6 @@ package local_test
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,42 +25,13 @@ func (f queueFunc) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return f(ctx)
 }
 
-type memoryQueue struct {
-	mu    sync.Mutex
-	tasks []worker.Task
-	next  int
-}
-
-func (q *memoryQueue) Enqueue(ctx context.Context, meetingID int64, operation worker.Operation) (int64, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	for _, task := range q.tasks {
-		if task.MeetingID == meetingID && task.Operation == operation {
-			return task.ID, nil
+func busyQueue(claims *atomic.Int32) queueFunc {
+	return func(ctx context.Context) (worker.Task, bool, error) {
+		if err := ctx.Err(); err != nil {
+			return worker.Task{}, false, err
 		}
+		return worker.Task{ID: int64(claims.Add(1))}, true, nil
 	}
-	id := int64(len(q.tasks) + 1)
-	q.tasks = append(q.tasks, worker.Task{ID: id, MeetingID: meetingID, Operation: operation})
-	return id, nil
-}
-
-func (*memoryQueue) Retry(context.Context, worker.Task) error {
-	panic("unexpected Retry call from worker")
-}
-
-func (q *memoryQueue) Claim(ctx context.Context) (worker.Task, bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if err := ctx.Err(); err != nil || q.next == len(q.tasks) {
-		return worker.Task{}, false, err
-	}
-	task := q.tasks[q.next]
-	task.Attempt = 1
-	q.next++
-	return task, true, nil
 }
 
 func receive[T any](t *testing.T, ch <-chan T) T {
@@ -130,48 +100,19 @@ func TestNewWorkerConfiguration(t *testing.T) {
 	}
 }
 
-func TestWorkerDeliversBothOperationsForOneMeeting(t *testing.T) {
-	const meetingID = 42
-	var queue worker.TaskQueue = &memoryQueue{}
-	want := make(map[int64]worker.Operation)
-	for _, operation := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {
-		id, err := queue.Enqueue(context.Background(), meetingID, operation)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want[id] = operation
-	}
-
-	started := make(chan worker.Task, 2)
-	cancel, done := startWorker(t, queue, func(ctx context.Context, task worker.Task) error {
-		started <- task
-		<-ctx.Done()
-		return ctx.Err()
-	}, local.Config{Concurrency: 2})
-	for range 2 {
-		task := receive(t, started)
-		if operation, ok := want[task.ID]; !ok || task.MeetingID != meetingID || task.Operation != operation || task.Attempt != 1 {
-			t.Fatalf("unexpected task %+v, remaining operations %v", task, want)
-		}
-		delete(want, task.ID)
-	}
-	cancel()
-	waitForExit(t, done, context.Canceled)
-}
-
 func TestWorkerClaimsOnlyWithFreeCapacity(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
 		checkWorkerCapacity(t, local.Config{}, 1)
 	})
-	t.Run("shared by both operations", func(t *testing.T) {
+	t.Run("both operations for one meeting", func(t *testing.T) {
 		checkWorkerCapacity(t, local.Config{Concurrency: 2}, 2)
 	})
 }
 
 func checkWorkerCapacity(t *testing.T, cfg local.Config, limit int32) {
 	tasks := []worker.Task{
-		{ID: 1, MeetingID: 10, Operation: worker.OperationTranscribe},
-		{ID: 2, MeetingID: 20, Operation: worker.OperationSummarize},
+		{ID: 1, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2},
+		{ID: 2, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 1},
 		{ID: 3, MeetingID: 30, Operation: worker.OperationTranscribe},
 	}
 	var claims, finished atomic.Int32
@@ -267,7 +208,7 @@ func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
 }
 
 func TestShutdownFinishesClaimedTasksWithoutTakingMore(t *testing.T) {
-	q := &memoryQueue{tasks: []worker.Task{{ID: 1}, {ID: 2}, {ID: 3}}}
+	var claims atomic.Int32
 	started := make(chan int64, 3)
 	release := make(chan struct{})
 	handle := func(ctx context.Context, task worker.Task) error {
@@ -281,25 +222,25 @@ func TestShutdownFinishesClaimedTasksWithoutTakingMore(t *testing.T) {
 		}
 		return nil
 	}
-	cancel, done := startWorker(t, q, handle, local.Config{Concurrency: 2, ShutdownTimeout: time.Second})
+	cancel, done := startWorker(t, busyQueue(&claims), handle, local.Config{Concurrency: 2, ShutdownTimeout: time.Second})
 	receive(t, started)
 	receive(t, started)
 	cancel()
 	close(release)
 	waitForExit(t, done, context.Canceled)
-	if q.next != 2 {
-		t.Fatalf("claimed %d tasks, want 2", q.next)
+	if n := claims.Load(); n != 2 {
+		t.Fatalf("claimed %d tasks, want 2", n)
 	}
 }
 
 func TestShutdownCancelsOverdueTaskAndWaitsForExit(t *testing.T) {
 	const timeout = 30 * time.Millisecond
-	q := &memoryQueue{tasks: []worker.Task{{ID: 1}, {ID: 2}}}
+	var claims atomic.Int32
 	started := make(chan struct{})
 	stopping := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	cancel, done := startWorker(t, q, func(ctx context.Context, task worker.Task) error {
+	cancel, done := startWorker(t, busyQueue(&claims), func(ctx context.Context, task worker.Task) error {
 		close(started)
 		<-ctx.Done()
 		close(stopping)
@@ -320,8 +261,8 @@ func TestShutdownCancelsOverdueTaskAndWaitsForExit(t *testing.T) {
 	}
 	release <- struct{}{}
 	waitForExit(t, done, worker.ErrShutdownTimeout)
-	if q.next != 1 {
-		t.Fatalf("claimed %d tasks, want 1", q.next)
+	if n := claims.Load(); n != 1 {
+		t.Fatalf("claimed %d tasks, want 1", n)
 	}
 }
 
