@@ -193,6 +193,15 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 			t.Fatalf("got %v, want %v", err, tc.want)
 		}
 	}
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	src := readFunc(func(p []byte) (int, error) {
+		cancel()
+		return copy(p, exact), io.EOF
+	})
+	if _, err := service.AcceptRecording(canceled, "key", src); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled upload returned %v", err)
+	}
 	if len(store) != 0 || registry.calls != 0 {
 		t.Fatal("invalid recording reached storage")
 	}
@@ -214,30 +223,3 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 type readFunc func([]byte) (int, error)
 
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
-
-func TestAcceptRecordingHonorsConfiguredLimitAndCancellation(t *testing.T) {
-	store := make(memoryFiles)
-	registry := &registrationProbe{}
-	service := recordingService(t, meetings.RecordingConfig{
-		Files: store, Metadata: registry, MaxBytes: 3,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	src := readFunc(func(p []byte) (int, error) {
-		cancel()
-		return copy(p, "abc"), io.EOF
-	})
-	if _, err := service.AcceptRecording(ctx, "key", src); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation during read: expected context.Canceled, got %v", err)
-	}
-	if _, err := service.AcceptRecording(context.Background(), "key", bytes.NewBufferString("abcd")); !errors.Is(err, meetings.ErrRecordingTooLarge) {
-		t.Fatalf("configured size limit: expected ErrRecordingTooLarge, got %v", err)
-	}
-	if len(store) != 0 || registry.calls != 0 {
-		t.Fatalf("after rejection: %d files, %d registrations", len(store), registry.calls)
-	}
-	if _, err := service.AcceptRecording(context.Background(), "key", bytes.NewBufferString("abc")); err != nil {
-		t.Fatal(err)
-	}
-}

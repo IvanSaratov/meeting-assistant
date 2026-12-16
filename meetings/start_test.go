@@ -48,7 +48,7 @@ func TestStart(t *testing.T) {
 		name      string
 		op        worker.Operation
 		status    storage.StatusRecord
-		files     memoryFiles
+		files     storage.FileStore
 		config    meetings.RecordingConfig
 		wantCalls int
 		want      meetings.StartResult
@@ -56,18 +56,19 @@ func TestStart(t *testing.T) {
 	}{
 		{"new transcription", "transcribe", uploaded, files, withSpeech, 1, meetings.StartResult{TaskID: 75}, nil},
 		{"new summary", "summarize", transcribed, files, withSummary, 1, meetings.StartResult{TaskID: 75}, nil},
-		{"transcribing", "transcribe", active, nil, disabled, 0, meetings.StartResult{TaskID: 73}, nil},
-		{"summary queued", "summarize", queued, nil, disabled, 0, meetings.StartResult{TaskID: 74}, nil},
+		{"transcribing", "transcribe", active, memoryFiles{}, disabled, 0, meetings.StartResult{TaskID: 73}, nil},
+		{"summary queued", "summarize", queued, memoryFiles{}, disabled, 0, meetings.StartResult{TaskID: 74}, nil},
 		{"saved transcript", "transcribe", completed, files, disabled, 0, meetings.StartResult{Text: text}, nil},
 		{"saved summary", "summarize", completed, files, disabled, 0, meetings.StartResult{Text: brief}, nil},
 		{"missing transcript", "summarize", uploaded, files, withSummary, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
 		{"unfinished transcript", "summarize", active, files, withSummary, 0, meetings.StartResult{}, meetings.ErrTranscriptionNotReady},
 		{"failed summary", "summarize", failed, files, withSummary, 0, meetings.StartResult{}, worker.ErrTaskFailed},
-		{"speech disabled", "transcribe", uploaded, nil, withSummary, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
-		{"LLM disabled", "summarize", transcribed, nil, withSpeech, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
-		{"missing audio", "transcribe", uploaded, nil, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
+		{"speech disabled", "transcribe", uploaded, memoryFiles{}, withSummary, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
+		{"LLM disabled", "summarize", transcribed, memoryFiles{}, withSpeech, 0, meetings.StartResult{}, meetings.ErrProviderDisabled},
+		{"missing audio", "transcribe", uploaded, memoryFiles{}, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
 		{"missing input text", "summarize", transcribed, memoryFiles{original: {}}, withSummary, 0, meetings.StartResult{}, storage.ErrFileNotFound},
-		{"missing saved result", "transcribe", transcribed, nil, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
+		{"partial result", "transcribe", transcribed, interruptedResult{}, disabled, 0, meetings.StartResult{}, io.ErrUnexpectedEOF},
+		{"missing saved result", "transcribe", transcribed, memoryFiles{}, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := statusMetadata{read: func(_ context.Context, meetingID int64) (storage.StatusRecord, error) {
@@ -163,15 +164,4 @@ type interruptedResult struct {
 
 func (interruptedResult) Open(context.Context, storage.FileKey) (io.ReadCloser, error) {
 	return io.NopCloser(io.MultiReader(strings.NewReader("начало"), iotest.ErrReader(io.ErrUnexpectedEOF))), nil
-}
-
-func TestStartDiscardsPartialText(t *testing.T) {
-	metadata := statusMetadata{read: func(context.Context, int64) (storage.StatusRecord, error) {
-		return storage.StatusRecord{Transcription: storage.OperationRecord{State: "transcribed", ResultKey: storage.FileKey{1}}}, nil
-	}}
-	service := recordingService(t, meetings.RecordingConfig{Metadata: metadata, Files: interruptedResult{}})
-	got, err := service.Start(context.Background(), 42, worker.OperationTranscribe)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || got != (meetings.StartResult{}) {
-		t.Fatalf("got %+v, %v; want no text and unexpected EOF", got, err)
-	}
 }
