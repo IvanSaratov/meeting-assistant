@@ -191,6 +191,99 @@ func TestEnqueueRejectsInvalidOperation(t *testing.T) {
 	}
 }
 
+func TestFailInterruptedTasks(t *testing.T) {
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	const query = `UPDATE processing_tasks SET state = 'failed', error_message = \$1 WHERE state = 'processing'$`
+	dbErr := errors.New("update failed")
+	for _, rows := range []int64{0, 2} {
+		mock.ExpectExec(query).WithArgs("Обработка прервана").WillReturnResult(sqlmock.NewResult(0, rows))
+		if err := store.FailInterruptedTasks(context.Background()); err != nil {
+			t.Fatalf("recovery with %d interrupted tasks: %v", rows, err)
+		}
+	}
+	mock.ExpectExec(query).WithArgs("Обработка прервана").WillReturnError(dbErr)
+	if err := store.FailInterruptedTasks(context.Background()); !errors.Is(err, dbErr) {
+		t.Fatalf("expected database error, got %v", err)
+	}
+}
+
+func TestRecoveryOnlyChangesProcessingTasks(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	store := NewMetadataStore(db)
+	service := recordingService(t, db)
+	meeting := func(key byte) int64 {
+		return register(t, store, storage.RecordingRegistration{Key: storage.FileKey{key}, Size: 1})
+	}
+	take := func(id int64, op string) worker.Task {
+		insertCreatedTask(t, db, id, op)
+		return claimTask(t, store)
+	}
+	complete := func(id int64, op string, text string) {
+		t.Helper()
+		if err := service.CompleteTask(ctx, take(id, op), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := take(meeting(1), "transcribe")
+	second := meeting(2)
+	complete(second, "transcribe", "Текст встречи")
+	take(second, "summarize")
+	ready := meeting(3)
+	complete(ready, "transcribe", "Другой текст")
+	complete(ready, "summarize", "Итог")
+	if err := store.FailTask(ctx, take(meeting(4), "transcribe"), "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	queued := insertCreatedTask(t, db, meeting(5), "transcribe")
+
+	checkOperation := func(before, after storage.OperationRecord) {
+		t.Helper()
+		want := before
+		if before.State == "processing" {
+			if !after.StateChangedAt.After(before.StateChangedAt) {
+				t.Fatalf("missing recovery timestamp for task %d", before.TaskID)
+			}
+			want.State = "failed"
+			want.ErrorMessage = "Обработка прервана"
+			want.StateChangedAt = after.StateChangedAt
+		}
+		if after != want {
+			t.Fatalf("after recovery: got %+v, want %+v", after, want)
+		}
+	}
+	for range 2 {
+		before, err := store.List(ctx)
+		if err != nil || len(before) != 5 {
+			t.Fatalf("before recovery: %d meetings, %v", len(before), err)
+		}
+		if err := store.FailInterruptedTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, prev := range before {
+			got, err := store.Status(ctx, prev.MeetingID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.OriginalKey != prev.OriginalKey {
+				t.Fatalf("original changed for meeting %d", prev.MeetingID)
+			}
+			checkOperation(prev.Transcription, got.Transcription)
+			checkOperation(prev.Summary, got.Summary)
+		}
+	}
+	if task := claimTask(t, store); task.ID != queued {
+		t.Fatalf("unexpected automatic retry: %+v", task)
+	}
+	if err := store.Retry(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if task := claimTask(t, store); task.ID != first.ID || task.Attempt != first.Attempt+1 {
+		t.Fatalf("unexpected manual retry: %+v", task)
+	}
+}
+
 func TestRetryFailedAttempt(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)

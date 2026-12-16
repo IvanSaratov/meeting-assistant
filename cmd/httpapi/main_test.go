@@ -37,7 +37,9 @@ func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
 
 func TestRunServesHealthUntilCanceled(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_BYTES": "3"}
-	open := testPool(t)
+	open, mock := testPool(t)
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectClose()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	started := make(chan string, 1)
@@ -90,20 +92,57 @@ func TestRunServesHealthUntilCanceled(t *testing.T) {
 
 func TestRunClosesPoolOnListenFailure(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "private"}
-	open := testPool(t)
+	open, mock := testPool(t)
+	mock.ExpectClose()
 	err := run(context.Background(), func(name string) string { return env[name] }, open, net.Listen)
 	if err == nil || !strings.Contains(err.Error(), "HTTP_ADDR") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("expected listen error, got %v", err)
 	}
 }
 
-func testPool(t *testing.T) func(context.Context, postgres.Config) (*sql.DB, error) {
+func TestRunCanceledBeforeRecovery(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
+	open, mock := testPool(t)
+	mock.ExpectClose()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
+		l, err := net.Listen(network, addr)
+		cancel()
+		return l, err
+	})
+	if err != nil {
+		t.Fatalf("unexpected startup error on cancellation: %v", err)
+	}
+}
+
+func TestRunStopsOnRecoveryFailure(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
+	open, mock := testPool(t)
+	mock.ExpectExec("UPDATE processing_tasks").WillReturnError(errors.New("private database details"))
+	mock.ExpectClose()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var listener net.Listener
+	err := run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
+		l, err := net.Listen(network, addr)
+		listener = l
+		return l, err
+	})
+	if err == nil || !strings.Contains(err.Error(), "recover") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected safe recovery error, got %v", err)
+	}
+	if listener == nil || !errors.Is(listener.Close(), net.ErrClosed) {
+		t.Fatal("expected listener to be closed on recovery failure")
+	}
+}
+
+func testPool(t *testing.T) (func(context.Context, postgres.Config) (*sql.DB, error), sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mock.ExpectClose()
 	t.Cleanup(func() {
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Error(err)
@@ -115,5 +154,5 @@ func testPool(t *testing.T) func(context.Context, postgres.Config) (*sql.DB, err
 			return nil, errors.New("unexpected DSN")
 		}
 		return db, nil
-	}
+	}, mock
 }

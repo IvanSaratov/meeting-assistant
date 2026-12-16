@@ -13,6 +13,18 @@ import (
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
 
+// FailInterruptedTasks вызывается при старте единственного экземпляра до запуска воркеров.
+func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL connection pool is not configured")
+	}
+	const query = `UPDATE processing_tasks
+		SET state = 'failed', error_message = $1
+		WHERE state = 'processing'`
+	_, err := s.db.ExecContext(ctx, query, "Обработка прервана")
+	return err
+}
+
 // Enqueue ставит операцию в очередь для существующей встречи.
 func (s *MetadataStore) Enqueue(ctx context.Context, meetingID int64, operation worker.Operation) (int64, error) {
 	if s == nil || s.db == nil {

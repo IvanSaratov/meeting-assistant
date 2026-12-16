@@ -57,12 +57,21 @@ func run(
 	if err != nil {
 		return errors.New("cannot listen on HTTP_ADDR")
 	}
+	// Пока порт занят, повторный запуск не должен прерывать активные задачи.
+	if err := app.queue.FailInterruptedTasks(ctx); err != nil {
+		closeErr := listener.Close()
+		if ctx.Err() != nil {
+			return closeErr
+		}
+		return errors.New("cannot recover interrupted tasks")
+	}
 	slog.Info("HTTP server listening", "addr", listener.Addr().String())
 	return serve(ctx, listener, handlers{recordings: app.recordings}, cfg.http)
 }
 
 type application struct {
 	recordings *meetings.RecordingService
+	queue      *postgres.MetadataStore
 	worker     *local.Worker
 }
 
@@ -83,7 +92,7 @@ func newApplication(db *sql.DB, cfg config, get func(string) string) (*applicati
 	if err != nil {
 		return nil, err
 	}
-	return &application{recordings: recordings, worker: pool}, nil
+	return &application{recordings: recordings, queue: store, worker: pool}, nil
 }
 
 type handlers struct {
