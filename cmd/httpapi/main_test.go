@@ -66,6 +66,16 @@ type workerFunc func(context.Context) error
 
 func (f workerFunc) Run(ctx context.Context) error { return f(ctx) }
 
+func testListener(t *testing.T, addr string) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	return listener
+}
+
 func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_BYTES": "3"}
 	get := func(name string) string { return env[name] }
@@ -83,10 +93,7 @@ func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	listener, err := net.Listen("tcp", cfg.http.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListener(t, cfg.http.addr)
 	addr := listener.Addr().String()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -129,10 +136,7 @@ func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 }
 
 func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListener(t, "127.0.0.1:0")
 	listener.Close()
 	stopped := make(chan struct{})
 	app := application{worker: workerFunc(func(ctx context.Context) error {
@@ -142,7 +146,7 @@ func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
 	})}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = app.serve(ctx, listener, httpConfig{})
+	err := app.serve(ctx, listener, httpConfig{})
 	if !errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 		t.Fatalf("expected immediate HTTP failure, got %v (context: %v)", err, ctx.Err())
 	}
@@ -173,10 +177,7 @@ func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
 				return worker.ErrShutdownTimeout
 			}),
 		}
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
+		listener := testListener(t, "127.0.0.1:0")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		err = app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
@@ -187,14 +188,11 @@ func TestServeMarksInterruptedTasksAfterWorkerTimeout(t *testing.T) {
 }
 
 func TestServeReportsUnexpectedWorkerCancellation(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListener(t, "127.0.0.1:0")
 	app := application{worker: workerFunc(func(context.Context) error { return context.Canceled })}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err = app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
+	err := app.serve(ctx, listener, httpConfig{shutdownTimeout: time.Second})
 	if err == nil || !strings.Contains(err.Error(), "worker") || ctx.Err() != nil {
 		t.Fatalf("expected worker failure, got %v", err)
 	}
@@ -208,10 +206,7 @@ func TestServeHTTPStopsBlockedRequestsOnTimeout(t *testing.T) {
 
 func checkStalledRequest(t *testing.T, request string) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testListener(t, "127.0.0.1:0")
 	started := make(chan struct{})
 	finished := make(chan error, 1)
 	release := make(chan struct{})
