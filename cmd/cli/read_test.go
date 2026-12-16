@@ -73,33 +73,3 @@ func TestReadWholeText(t *testing.T) {
 		})
 	}
 }
-
-func TestReadErrors(t *testing.T) {
-	isolatedCLI(t)
-	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/meetings/1/status":
-			fmt.Fprint(w, "{}")
-		case "/meetings/4/summary":
-			w.Header().Set("Content-Type", "text/html")
-			fmt.Fprint(w, "<html>proxy</html>")
-		case "/meetings/2/transcript":
-			w.WriteHeader(http.StatusConflict)
-			fmt.Fprint(w, `{"error":"result_not_ready"}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"error":"meeting_not_found","detail":"private"}`)
-		}
-	})
-	for _, args := range [][]string{{"get"}, {"summary", "3", "4"}, {"get", "-1"}, {"status", "0"}, {"status", "1/foo"}, {"get", "9223372036854775808"}} {
-		execute(t, 2, args...)
-	}
-	for _, tc := range []struct{ command, id, code string }{
-		{"status", "1", "invalid_response"}, {"get", "2", "result_not_ready"}, {"summary", "3", "meeting_not_found"}, {"summary", "4", "invalid_response"},
-	} {
-		got := execute(t, 1, "--json", tc.command, tc.id)
-		if !json.Valid([]byte(got)) || !strings.Contains(got, tc.code) || strings.Contains(got, "private") {
-			t.Error(got)
-		}
-	}
-}

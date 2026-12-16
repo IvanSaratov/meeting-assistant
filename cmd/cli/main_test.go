@@ -35,12 +35,11 @@ func execute(t *testing.T, want int, args ...string) string {
 	return out.String()
 }
 
-func serveCLI(t *testing.T, handler http.HandlerFunc) string {
+func serveCLI(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	t.Setenv("MEETINGS_URL", server.URL)
-	return server.URL
 }
 
 func TestList(t *testing.T) {
@@ -60,11 +59,8 @@ func TestList(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--json", "list"}, {"list", "--json"}} {
-		var result []struct {
-			ID int64 `json:"meeting_id"`
-		}
-		if err := json.Unmarshal([]byte(execute(t, 0, args...)), &result); err != nil || len(result) != 1 || result[0].ID != 92 {
-			t.Fatalf("unexpected list %v, %v", result, err)
+		if got := execute(t, 0, args...); got != body+"\n" {
+			t.Errorf("%v: %s", args, got)
 		}
 	}
 }
@@ -127,19 +123,6 @@ func TestTimeoutReadingBody(t *testing.T) {
 	}
 }
 
-func TestJSONEnvironmentOnUsageErrors(t *testing.T) {
-	isolatedCLI(t)
-	t.Setenv("MEETINGS_JSON", "true")
-	for _, args := range [][]string{{"--bad"}, {"list", "--bad"}, {"list", "--config", "missing.json"}} {
-		if got := execute(t, 2, args...); !json.Valid([]byte(got)) {
-			t.Errorf("%v: %s", args, got)
-		}
-	}
-	if got := execute(t, 2, "list", "--json=false", "--bad"); json.Valid([]byte(got)) {
-		t.Fatal(got)
-	}
-}
-
 func TestInvalidDotEnv(t *testing.T) {
 	isolatedCLI(t)
 	if err := os.WriteFile(".env", []byte("broken@=sensitive"), 0600); err != nil {
@@ -157,24 +140,59 @@ func TestCLIUsageErrors(t *testing.T) {
 	if help := execute(t, 0, "--help"); !strings.Contains(help, "list") || !strings.Contains(help, "MEETINGS_URL") {
 		t.Fatal(help)
 	}
-	for _, args := range [][]string{{"missing"}, {"list", "extra"}, {"list", "--bad"}, {"--url", "file:///a", "list"}, {"list", "--timeout", "0s"}, {"list", "--config", "missing.json"}} {
-		if err := execute(t, 2, append([]string{"--json"}, args...)...); !json.Valid([]byte(err)) || !strings.Contains(err, "error") {
-			t.Errorf("%v: %s", args, err)
+	t.Setenv("MEETINGS_JSON", "true")
+	for _, args := range [][]string{
+		{"missing"}, {"--bad"}, {"list", "extra"}, {"list", "--bad"}, {"list", "--config", "missing.json"},
+		{"--url", "file:///a", "list"}, {"list", "--timeout", "0s"},
+		{"get"}, {"summary", "3", "4"}, {"get", "-1"}, {"status", "0"}, {"status", "1/foo"}, {"get", "9223372036854775808"},
+		{"transcribe"}, {"summarize", "0"}, {"retry", "31"}, {"retry", "31", "other"}, {"retry", "1", "summarize", "extra"},
+	} {
+		got := execute(t, 2, args...)
+		var result cliError
+		if json.Unmarshal([]byte(got), &result) != nil || result.Code != "usage" {
+			t.Errorf("%v: %s", args, got)
 		}
+	}
+	if got := execute(t, 2, "list", "--json=false", "--bad"); json.Valid([]byte(got)) {
+		t.Fatal(got)
 	}
 }
 
-func TestListErrors(t *testing.T) {
+func TestCLIResponseErrors(t *testing.T) {
+	isolatedCLI(t)
+	t.Setenv("MEETINGS_JSON", "true")
 	for _, tc := range []struct {
-		status int
-		body   string
-	}{{500, "private details"}, {200, "{"}, {200, "null"}, {200, "[{}]"}} {
-		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
-			isolatedCLI(t)
-			serveCLI(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) })
-			err := execute(t, 1, "list", "--json")
-			if !json.Valid([]byte(err)) || strings.Contains(err, "private") {
-				t.Fatal(err)
+		command    string
+		status     int
+		body, code string
+	}{
+		{"list", 500, "private details", "http_error"},
+		{"list", 200, "{", "invalid_response"},
+		{"list", 200, "null", "invalid_response"},
+		{"list", 200, "[{}]", "invalid_response"},
+		{"status 1", 200, `{"meeting_id":1,"state":"uploaded","created_at":"2026-01-02T03:04:05Z"}`, "invalid_response"},
+		{"get 2", 409, `{"error":"result_not_ready"}`, "result_not_ready"},
+		{"summary 3", 404, `{"error":"meeting_not_found","detail":"private"}`, "meeting_not_found"},
+		{"summary 4", 200, "<html>proxy</html>", "invalid_response"},
+		{"summarize 31", 409, `{"error":"task_failed"}`, "task_failed"},
+		{"summarize 31", 409, `{"error":"transcription_not_ready"}`, "transcription_not_ready"},
+		{"retry 31 transcribe", 409, `{"error":"task_not_started"}`, "task_not_started"},
+		{"transcribe 31", 503, `{"error":"provider_disabled"}`, "provider_disabled"},
+		{"summarize 31", 200, `{"task_id":5}`, "invalid_response"},
+		{"summarize 31", 200, `{}`, "invalid_response"},
+		{"summarize 31", 202, `{"text":"a"}`, "invalid_response"},
+		{"summarize 31", 202, `{"task_id":0}`, "invalid_response"},
+		{"summarize 31", 202, `{"task_id":5,"text":"a"}`, "invalid_response"},
+	} {
+		t.Run(tc.command+"/"+tc.code, func(t *testing.T) {
+			serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			got := execute(t, 1, strings.Fields(tc.command)...)
+			var result cliError
+			if json.Unmarshal([]byte(got), &result) != nil || result.Code != tc.code || strings.Contains(got, "private") {
+				t.Fatalf("HTTP %d %s: %s", tc.status, tc.body, got)
 			}
 		})
 	}
