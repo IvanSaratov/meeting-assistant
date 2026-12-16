@@ -22,6 +22,9 @@ func databaseError(action string, err error, fields ...any) error {
 		log = log.With("sqlstate", dbErr.Code)
 	}
 	log.Error("database operation failed", fields...)
+	if databaseUnavailable(err) {
+		return errors.Join(storage.ErrDatabaseUnavailable, err)
+	}
 	return err
 }
 

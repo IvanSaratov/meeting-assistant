@@ -40,6 +40,9 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if errors.Is(processErr, storage.ErrDatabaseUnavailable) {
+		return processErr
+	}
 	if err := processCtx.Err(); err != nil {
 		processErr = err
 	}
@@ -90,6 +93,9 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 	if op == worker.OperationSummarize {
 		// Закрываем файл расшифровки до обращения к LLM.
 		transcript, err := s.readTextFile(ctx, key)
+		if errors.Is(err, storage.ErrDatabaseUnavailable) {
+			return "", err
+		}
 		if err != nil || strings.TrimSpace(transcript) == "" {
 			return "", TaskError("Не удалось прочитать расшифровку")
 		}
@@ -104,6 +110,9 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 		return summary, err
 	}
 	input, err := s.config.Files.Open(ctx, key)
+	if errors.Is(err, storage.ErrDatabaseUnavailable) {
+		return "", err
+	}
 	if err != nil {
 		return "", TaskError("Не удалось открыть исходные данные для обработки")
 	}
