@@ -237,6 +237,39 @@ func TestOpenClosesUnfinishedConnections(t *testing.T) {
 	}
 }
 
+func TestOpenStopsAfterStandbyAndFallbackFail(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	listener.SetDeadline(time.Now().Add(2 * time.Second))
+	cfg := Config{DSN: "postgres://test@" + listener.Addr().String() + "/test?sslmode=disable&target_session_attrs=prefer-standby"}
+	done := make(chan error, 1)
+	go func() {
+		db, err := Open(t.Context(), cfg)
+		if db != nil {
+			db.Close()
+		}
+		done <- err
+	}()
+	for range 2 {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected a connection error after two attempts, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection attempts continued after exhausting all hosts")
+	}
+}
+
 func TestPoolRecoversAfterCanceledQuery(t *testing.T) {
 	db := testDB(t)
 	db.SetMaxOpenConns(1)

@@ -29,19 +29,33 @@ func Open(ctx context.Context, config Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	connector, err := pq.NewConnectorConfig(cfg)
+	return openPool(ctx, poolConnector{cfg}, cfg.ConnectTimeout, config.MaxOpenConns)
+}
+
+type poolConnector struct{ cfg pq.Config }
+
+func (poolConnector) Driver() driver.Driver { return &pq.Driver{} }
+
+func (c poolConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	// В lib/pq v1.12.3 prefer-standby при отказе всех узлов повторяется без конца.
+	// Делаем по одному обходу узлов с каждым условием.
+	if c.cfg.TargetSessionAttrs == pq.TargetSessionAttrsPreferStandby {
+		c.cfg.TargetSessionAttrs = pq.TargetSessionAttrsStandby
+		conn, err := connect(ctx, c.cfg)
+		if err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+		c.cfg.TargetSessionAttrs = pq.TargetSessionAttrsAny
+	}
+	return connect(ctx, c.cfg)
+}
+
+func connect(ctx context.Context, cfg pq.Config) (driver.Conn, error) {
+	attempt, err := pq.NewConnectorConfig(cfg)
 	if err != nil {
 		return nil, errors.New("failed to configure the PostgreSQL driver")
 	}
-	return openPool(ctx, poolConnector{connector}, cfg.ConnectTimeout, config.MaxOpenConns)
-}
-
-type poolConnector struct{ *pq.Connector }
-
-// Копия Connector изолирует одновременные подключения к пулу.
-func (c poolConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	d := &startupDialer{startup: ctx}
-	attempt := *c.Connector
 	attempt.Dialer(d)
 	conn, err := attempt.Connect(ctx)
 	if d.stop != nil {
