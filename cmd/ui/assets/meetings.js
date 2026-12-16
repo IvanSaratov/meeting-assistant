@@ -22,7 +22,7 @@ export function statusLabel(meeting) {
   return labels[meeting.state] ?? 'Статус неизвестен'
 }
 
-export async function request(path, options) {
+async function getResponse(path, options) {
   let response
   try {
     response = await fetch(path, { cache: 'no-store', redirect: 'error', ...options })
@@ -35,6 +35,11 @@ export async function request(path, options) {
     if (response.status === 404) throw new Error('Встреча не найдена. Проверьте номер в ссылке.')
     throw new Error('Сервер не смог выполнить запрос. Попробуйте ещё раз.')
   }
+  return response
+}
+
+export async function request(path, options) {
+  const response = await getResponse(path, options)
   try {
     return await response.json()
   } catch {
@@ -56,4 +61,29 @@ export function delivery(file) {
     }
     return result.meeting_id
   }
+}
+
+export function initialView(meeting) {
+  return meeting.summary.state === 'not_started' ? 'transcription' : 'summary'
+}
+
+export async function readResult(id, view) {
+  const resource = view === 'summary' ? 'summary' : 'transcript'
+  const response = await getResponse('/meetings/' + id + '/' + resource)
+  try {
+    if (response.headers.get('Content-Type')?.split(';')[0] === 'text/plain') {
+      const text = await response.text()
+      if (text) return text
+    }
+  } catch {
+    throw new Error('Не удалось прочитать весь текст. Загрузите его ещё раз.')
+  }
+  throw new Error('Сервер вернул неожиданный ответ.')
+}
+
+export function timecode(seconds) {
+  const pad = n => String(n).padStart(2, '0')
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  return (hours ? hours + ':' + pad(minutes) : minutes) + ':' + pad(Math.floor(seconds % 60))
 }

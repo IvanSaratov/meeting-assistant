@@ -57,3 +57,26 @@ test('upload explains local errors and server rejections', async t => {
   fetch.mock.mockImplementation(async () => Response.json({}))
   await assert.rejects(upload(), /номер встречи/)
 })
+
+test('open the summary when ready and format the audio timeline', async () => {
+  const { initialView, timecode } = await import('./assets/meetings.js')
+  assert.equal(initialView({ summary: { state: 'not_started' } }), 'transcription')
+  for (const state of ['summarized', 'processing', 'failed']) {
+    assert.equal(initialView({ summary: { state } }), 'summary')
+  }
+  assert.equal(timecode(0), '0:00')
+  assert.equal(timecode(7355.9), '2:02:35')
+})
+
+test('results retain every character and reject an HTML response', async t => {
+  const { readResult } = await import('./assets/meetings.js')
+  const long = 'абв'.repeat(80000) + '\n<конец>\t '
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/meetings/42/transcript') return new Response(long)
+    if (path === '/meetings/42/summary') return new Response('итог')
+    return new Response('private', { headers: { 'Content-Type': 'text/html' } })
+  })
+  assert.equal(await readResult(42, 'transcription'), long)
+  assert.equal(await readResult(42, 'summary'), 'итог')
+  await assert.rejects(readResult(41, 'summary'), /ответ/)
+})

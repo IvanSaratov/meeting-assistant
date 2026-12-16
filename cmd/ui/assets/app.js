@@ -1,4 +1,6 @@
 import './upload.js'
+import { setupPlayer, clearAudio } from './player.js'
+import { showResults } from './results.js'
 import { request, selectedID, statusLabel } from './meetings.js'
 
 const $ = selector => document.querySelector(selector)
@@ -35,13 +37,19 @@ function showList(list, id) {
   }))
 }
 
+let currentID
+
 function showMeeting(meeting) {
+  if (currentID !== meeting.meeting_id) {
+    currentID = meeting.meeting_id
+    setupPlayer(currentID)
+  }
   $('article').hidden = false
   $('#title').textContent = 'Встреча №' + meeting.meeting_id
   document.title = $('#title').textContent + ' · Конспект'
   showStatus($('#state'), meeting)
   date($('#created'), meeting.created_at, fullDate)
-  $('#description').textContent = meeting.description || meeting.error_message || ''
+  showResults(meeting)
 }
 
 function notice(title, text, empty = false) {
@@ -91,5 +99,13 @@ async function loadList() {
 
 $('#refresh-list').onclick = loadList
 $('#retry-list').onclick = loadList
-mobile.onchange = loadList
+mobile.onchange = () => {
+  if (selection !== null) return
+  if (mobile.matches) {
+    clearAudio()
+    currentID = null
+    $('article').hidden = true
+  }
+  loadList()
+}
 loadList()
