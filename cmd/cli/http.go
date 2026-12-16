@@ -13,6 +13,7 @@ import (
 var invalidResponse = &cliError{Code: "invalid_response", Message: "Сервер вернул некорректный ответ."}
 
 type response struct {
+	status    int
 	body      []byte
 	mediaType string
 }
@@ -31,7 +32,8 @@ func (c *client) send(req *http.Request) (*response, error) {
 		return nil, requestError(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	accepted := resp.StatusCode == http.StatusAccepted && req.Method == http.MethodPost && req.Body == nil
+	if resp.StatusCode != http.StatusOK && !accepted {
 		if req.Header.Get("Idempotency-Key") != "" {
 			switch resp.StatusCode {
 			case http.StatusConflict:
@@ -49,7 +51,7 @@ func (c *client) send(req *http.Request) (*response, error) {
 		return nil, requestError(err)
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return &response{body: body, mediaType: mediaType}, nil
+	return &response{status: resp.StatusCode, body: body, mediaType: mediaType}, nil
 }
 
 var serverMessages = map[string]string{

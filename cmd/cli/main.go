@@ -65,6 +65,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			{Name: "status", ArgsUsage: "<id>", Usage: "Показать состояние встречи и обеих операций", Action: c.status},
 			{Name: "get", ArgsUsage: "<id>", Usage: "Получить расшифровку целиком", Action: c.readText},
 			{Name: "summary", ArgsUsage: "<id>", Usage: "Получить готовую выжимку", Action: c.readText},
+			{Name: "transcribe", ArgsUsage: "<id>", Usage: "Запустить расшифровку", Action: c.process},
+			{Name: "summarize", ArgsUsage: "<id>", Usage: "Подготовить выжимку по расшифровке", Action: c.process},
+			{Name: "retry", ArgsUsage: "<id> <transcribe|summarize>", Usage: "Повторить операцию после ошибки", Action: c.process},
 		},
 	}
 	c.addSettings(cmd)
