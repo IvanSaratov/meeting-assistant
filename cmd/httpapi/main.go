@@ -104,6 +104,7 @@ type handlers struct {
 		OpenRecording(context.Context, int64) (io.ReadCloser, error)
 		List(context.Context) ([]meetings.MeetingListItem, error)
 		Status(context.Context, int64) (meetings.MeetingStatus, error)
+		ReadResult(context.Context, int64, worker.Operation) (string, error)
 	}
 }
 
@@ -169,6 +170,8 @@ func (h handlers) routes() http.Handler {
 	mux.HandleFunc("POST /meetings", h.upload)
 	mux.HandleFunc("GET /meetings", h.list)
 	mux.HandleFunc("GET /meetings/{id}/status", h.status)
+	mux.HandleFunc("GET /meetings/{id}/transcript", h.result(worker.OperationTranscribe))
+	mux.HandleFunc("GET /meetings/{id}/summary", h.result(worker.OperationSummarize))
 	mux.HandleFunc("/meetings/{id}/original", h.original)
 	return mux
 }
@@ -188,14 +191,6 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
-}
-
-func writeMeetingError(w http.ResponseWriter, err error) {
-	if errors.Is(err, storage.ErrMeetingNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "meeting_not_found"})
-		return
-	}
-	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 }
 
 func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {
