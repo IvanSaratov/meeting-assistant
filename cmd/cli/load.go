@@ -51,7 +51,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 		req.ContentLength = info.Size()
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Idempotency-Key", key)
-		body, err := c.send(req)
+		resp, err := c.send(req)
 		if err != nil {
 			var failure *cliError
 			if !errors.As(err, &failure) {
@@ -67,7 +67,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 			ID  int64  `json:"meeting_id"`
 			Key string `json:"key"`
 		}
-		if json.Unmarshal(body, &result) != nil || result.ID <= 0 {
+		if json.Unmarshal(resp.body, &result) != nil || result.ID <= 0 {
 			return &cliError{Code: invalidResponse.Code, Message: invalidResponse.Message, Key: key}
 		}
 		result.Key = key

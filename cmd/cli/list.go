@@ -11,22 +11,24 @@ import (
 )
 
 type meeting struct {
-	ID          int64     `json:"meeting_id"`
-	State       string    `json:"state"`
-	CreatedAt   time.Time `json:"created_at"`
-	Description string    `json:"description"`
+	ID int64 `json:"meeting_id"`
+	operation
+	Transcription operation `json:"transcription"`
+	Summary       operation `json:"summary"`
+	CreatedAt     time.Time `json:"created_at"`
+	Description   string    `json:"description"`
 }
 
 func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 	if cmd.NArg() != 0 {
 		return usage("Использование — meetings list")
 	}
-	body, err := c.request(ctx, "GET", "/meetings")
+	resp, err := c.request(ctx, "GET", "/meetings")
 	if err != nil {
 		return err
 	}
 	var items []meeting
-	if json.Unmarshal(body, &items) != nil || items == nil {
+	if json.Unmarshal(resp.body, &items) != nil || items == nil {
 		return invalidResponse
 	}
 	for _, item := range items {
@@ -35,7 +37,7 @@ func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if c.json {
-		return json.NewEncoder(c.out).Encode(json.RawMessage(body))
+		return json.NewEncoder(c.out).Encode(json.RawMessage(resp.body))
 	}
 	if len(items) == 0 {
 		_, err = fmt.Fprintln(c.out, "Встреч пока нет.")

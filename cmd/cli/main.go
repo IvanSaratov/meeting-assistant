@@ -62,6 +62,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				Flags:  []cli.Flag{&cli.StringFlag{Name: "key", Usage: "Ключ для повторной отправки той же записи"}},
 				Action: c.load,
 			},
+			{Name: "status", ArgsUsage: "<id>", Usage: "Показать состояние встречи и обеих операций", Action: c.status},
+			{Name: "get", ArgsUsage: "<id>", Usage: "Получить расшифровку целиком", Action: c.readText},
+			{Name: "summary", ArgsUsage: "<id>", Usage: "Получить готовую выжимку", Action: c.readText},
 		},
 	}
 	c.addSettings(cmd)
