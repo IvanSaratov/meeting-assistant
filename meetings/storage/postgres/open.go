@@ -33,7 +33,58 @@ func Open(ctx context.Context, config Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, errors.New("failed to configure the PostgreSQL driver")
 	}
-	return openPool(ctx, connector, cfg.ConnectTimeout, config.MaxOpenConns)
+	return openPool(ctx, poolConnector{connector}, cfg.ConnectTimeout, config.MaxOpenConns)
+}
+
+type poolConnector struct{ *pq.Connector }
+
+// Копия Connector изолирует одновременные подключения к пулу.
+func (c poolConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	d := &startupDialer{startup: ctx}
+	attempt := *c.Connector
+	attempt.Dialer(d)
+	conn, err := attempt.Connect(ctx)
+	if d.stop != nil {
+		d.stop()
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if d.socket != nil {
+			d.socket.Close()
+		}
+		return nil, err
+	}
+	// pq использует тот же Dialer для отмены запросов уже открытого соединения.
+	d.startup, d.socket, d.stop = nil, nil, nil
+	return conn, nil
+}
+
+type startupDialer struct {
+	net.Dialer
+	startup context.Context
+	socket  net.Conn
+	stop    func() bool
+}
+
+func (d *startupDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	return net.DialTimeout(network, address, timeout)
+}
+
+func (d *startupDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if d.socket != nil {
+		// При смене режима TLS pq может начать новую попытку, не закрыв предыдущую.
+		d.stop()
+		d.socket.Close()
+	}
+	conn, err := d.Dialer.DialContext(ctx, network, address)
+	if err == nil && d.startup != nil {
+		d.socket = conn
+		// Контекст DialContext заканчивается раньше приветствия PostgreSQL.
+		d.stop = context.AfterFunc(d.startup, func() { conn.Close() })
+	}
+	return conn, err
 }
 
 func (c Config) driverConfig() (pq.Config, error) {

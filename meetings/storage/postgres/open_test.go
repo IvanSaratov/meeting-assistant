@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -160,5 +162,99 @@ func TestOpenPoolStopsWaitingOnDeadline(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("pool continued waiting for the driver after the deadline")
+	}
+}
+
+func TestOpenClosesUnfinishedConnections(t *testing.T) {
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	for _, mode := range []string{"disable", "prefer", "allow"} {
+		t.Run(mode, func(t *testing.T) {
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			accept := func(wantTLS bool) *net.TCPConn {
+				t.Helper()
+				deadline := time.Now().Add(2 * time.Second)
+				listener.SetDeadline(deadline)
+				conn, err := listener.AcceptTCP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { conn.Close() })
+				conn.SetDeadline(deadline)
+				var header [8]byte
+				if _, err := io.ReadFull(conn, header[:]); err != nil {
+					t.Fatal(err)
+				}
+				const sslRequest = 80877103
+				if tls := binary.BigEndian.Uint32(header[4:]) == sslRequest; tls != wantTLS {
+					t.Fatalf("TLS negotiation = %v, want %v", tls, wantTLS)
+				}
+				return conn
+			}
+			checkClosed := func(conn *net.TCPConn) {
+				t.Helper()
+				conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				if _, err := io.Copy(io.Discard, conn); err != nil {
+					t.Errorf("expected client to close connection: %v", err)
+				}
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cfg := Config{DSN: "postgres://test@" + listener.Addr().String() + "/test?sslmode=" + mode}
+			done := make(chan error, 1)
+			go func() {
+				db, err := Open(ctx, cfg)
+				if db != nil {
+					db.Close()
+				}
+				done <- err
+			}()
+			conn := accept(mode == "prefer")
+			if mode != "disable" {
+				// Сервер отвергает первую попытку, но продолжает читать до закрытия клиентом.
+				if err := conn.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				next := accept(mode == "allow")
+				checkClosed(conn)
+				conn = next
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Open returned %v, want context.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Open did not return after cancellation")
+			}
+			checkClosed(conn)
+		})
+	}
+}
+
+func TestPoolRecoversAfterCanceledQuery(t *testing.T) {
+	db := testDB(t)
+	db.SetMaxOpenConns(1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := db.ExecContext(ctx, "SELECT pg_sleep(5)"); err == nil || ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("expected deadline to interrupt query, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("query continued after cancellation")
+	}
+
+	retry, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	var value int
+	if err := db.QueryRowContext(retry, "SELECT 1").Scan(&value); err != nil || value != 1 {
+		t.Fatalf("query after cancellation = %d, error = %v", value, err)
 	}
 }
