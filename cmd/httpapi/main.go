@@ -102,6 +102,8 @@ type handlers struct {
 	recordings interface {
 		AcceptRecording(context.Context, string, io.Reader) (int64, error)
 		OpenRecording(context.Context, int64) (io.ReadCloser, error)
+		List(context.Context) ([]meetings.MeetingListItem, error)
+		Status(context.Context, int64) (meetings.MeetingStatus, error)
 	}
 }
 
@@ -120,8 +122,7 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 	id, err := h.recordings.AcceptRecording(r.Context(), keys[0], r.Body)
 	switch {
 	case err == nil:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]int64{"meeting_id": id})
+		writeJSON(w, http.StatusOK, map[string]int64{"meeting_id": id})
 	case errors.Is(err, meetings.ErrRecordingEmpty):
 		http.Error(w, meetings.ErrRecordingEmpty.Error(), http.StatusBadRequest)
 	case errors.Is(err, meetings.ErrRecordingTooLarge):
@@ -140,9 +141,8 @@ func (h handlers) original(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		http.Error(w, "invalid meeting ID", http.StatusBadRequest)
+	id, ok := meetingID(w, r)
+	if !ok {
 		return
 	}
 	original, err := h.recordings.OpenRecording(r.Context(), id)
@@ -167,8 +167,35 @@ func (h handlers) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /meetings", h.upload)
+	mux.HandleFunc("GET /meetings", h.list)
+	mux.HandleFunc("GET /meetings/{id}/status", h.status)
 	mux.HandleFunc("/meetings/{id}/original", h.original)
 	return mux
+}
+
+func meetingID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_meeting_id"})
+		return 0, false
+	}
+	return id, true
+}
+
+func writeJSON(w http.ResponseWriter, code int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func writeMeetingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, storage.ErrMeetingNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "meeting_not_found"})
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 }
 
 func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {

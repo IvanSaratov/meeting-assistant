@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
@@ -19,6 +20,16 @@ import (
 type recordingStub struct {
 	open   func(context.Context, int64) (io.ReadCloser, error)
 	accept func(context.Context, string, io.Reader) (int64, error)
+	list   func(context.Context) ([]meetings.MeetingListItem, error)
+	status func(context.Context, int64) (meetings.MeetingStatus, error)
+}
+
+func (s recordingStub) List(ctx context.Context) ([]meetings.MeetingListItem, error) {
+	return s.list(ctx)
+}
+
+func (s recordingStub) Status(ctx context.Context, id int64) (meetings.MeetingStatus, error) {
+	return s.status(ctx, id)
 }
 
 func (s recordingStub) OpenRecording(ctx context.Context, id int64) (io.ReadCloser, error) {
