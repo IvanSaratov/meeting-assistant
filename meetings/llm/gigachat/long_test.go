@@ -37,7 +37,7 @@ func TestLongTranscript(t *testing.T) {
 				steps[tc.failAt-1].reply = response(503, "private")
 				want, wantErr = "", llm.ErrUnavailable
 			}
-			got, err := runChat(t, first+second, steps...)
+			got, err := runChat(t, Config{}, first+second, steps...)
 			if got != want || !errors.Is(err, wantErr) {
 				t.Fatalf("got %q, %v; want %q, %v", got, err, want, wantErr)
 			}
@@ -45,8 +45,23 @@ func TestLongTranscript(t *testing.T) {
 	}
 }
 
+func TestConfiguredTranscriptLimit(t *testing.T) {
+	cfg := Config{Scope: "GIGACHAT_API_B2B", Temperature: 0.3, PartBytes: 1024}
+	// Середина текста попадает внутрь четырёхбайтового символа.
+	first := strings.Repeat("🌳", 128)
+	second := first + "🌳"
+	got, err := runChat(t, cfg, first+second,
+		chatStep{notesPrompt, first, chatAnswer("А")},
+		chatStep{notesPrompt, second, chatAnswer("Б")},
+		chatStep{mergePrompt, "А\n\nБ", chatAnswer("Итог")},
+	)
+	if got != "Итог" || err != nil {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestLongTranscriptRejectsInvalidInput(t *testing.T) {
-	c := testClient(t, func(*http.Request) (*http.Response, error) {
+	c := testClient(t, Config{}, func(*http.Request) (*http.Response, error) {
 		t.Fatal("sent malformed transcript")
 		return nil, nil
 	})
@@ -56,9 +71,10 @@ func TestLongTranscriptRejectsInvalidInput(t *testing.T) {
 }
 
 func TestRejectsOversizedNotes(t *testing.T) {
-	part := strings.Repeat("a", partBytes)
-	notes := strings.Repeat("b", partBytes/2)
-	got, err := runChat(t, strings.Repeat(part, 4),
+	cfg := Config{Scope: "GIGACHAT_API_CORP", Temperature: 2, PartBytes: 2048}
+	part := strings.Repeat("a", cfg.PartBytes)
+	notes := strings.Repeat("b", cfg.PartBytes/2)
+	got, err := runChat(t, cfg, strings.Repeat(part, 4),
 		chatStep{notesPrompt, part, chatAnswer(notes)},
 		chatStep{notesPrompt, part, chatAnswer(notes)},
 	)
@@ -73,17 +89,17 @@ func TestTranscriptParts(t *testing.T) {
 		{strings.Repeat("реплика\n", 10000), "\n"},
 		{strings.Repeat("я", 80001), ""},
 		{strings.Repeat("🌳", 40001), ""},
-		{strings.Repeat("a", partBytes), ""},
+		{strings.Repeat("a", defaultPartBytes), ""},
 	} {
-		parts := transcriptParts(tc.text)
+		parts := transcriptParts(tc.text, defaultPartBytes)
 		if strings.Join(parts, "") != tc.text {
 			t.Fatal("lost part of the transcript")
 		}
-		if len(tc.text) == partBytes && len(parts) != 1 {
+		if len(tc.text) == defaultPartBytes && len(parts) != 1 {
 			t.Fatal("split a transcript at the exact limit")
 		}
 		for _, part := range parts {
-			if len(part) == 0 || len(part) > partBytes || !utf8.ValidString(part) {
+			if len(part) == 0 || len(part) > defaultPartBytes || !utf8.ValidString(part) {
 				t.Fatalf("invalid part of size %d", len(part))
 			}
 			if !strings.HasSuffix(part, tc.suffix) {

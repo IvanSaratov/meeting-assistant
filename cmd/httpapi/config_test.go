@@ -93,11 +93,13 @@ func TestConfigOverrides(t *testing.T) {
 func TestProviderConfig(t *testing.T) {
 	env := map[string]string{
 		"DATABASE_URL": "host=test", "SPEECH_PROVIDER": "whispercpp", "LLM_PROVIDER": "gigachat",
-		"WHISPER_BINARY": "whisper-cli", "WHISPER_MODEL": "model.bin", "GIGACHAT_AUTHORIZATION_KEY": "test",
+		"WHISPER_BINARY": "whisper-cli", "WHISPER_MODEL": "model.bin", "WHISPER_LANGUAGE": "en",
+		"GIGACHAT_AUTHORIZATION_KEY": "test", "GIGACHAT_SCOPE": "GIGACHAT_API_B2B",
+		"GIGACHAT_TEMPERATURE": "0.4", "GIGACHAT_PART_BYTES": "65536",
 	}
 	get := func(name string) string { return env[name] }
 	cfg, err := loadConfig(get)
-	if err != nil || cfg.recordings.Speech != (whispercpp.Client{Binary: "whisper-cli", Model: "model.bin"}) {
+	if err != nil || cfg.recordings.Speech != (whispercpp.Client{Binary: "whisper-cli", Model: "model.bin", Language: "en"}) {
 		t.Fatal("expected configured whisper.cpp")
 	}
 	if _, ok := cfg.recordings.LLM.(*gigachat.Client); !ok {
@@ -105,10 +107,14 @@ func TestProviderConfig(t *testing.T) {
 	}
 	env["SPEECH_PROVIDER"] = "gigaam"
 	env["GIGAAM_BINARY"] = "transcribe"
+	env["GIGAAM_MODEL"] = "v4_ctc"
+	env["GIGAAM_DEVICE"] = "cpu"
+	env["GIGAAM_CACHE_DIR"] = "cache"
 	env["LLM_PROVIDER"] = "off"
 	env["GIGACHAT_ROOT_CA_PEM"] = "invalid"
 	cfg, err = loadConfig(get)
-	if err != nil || cfg.recordings.Speech != (gigaam.Client{Binary: "transcribe"}) || cfg.recordings.LLM != nil {
+	want := gigaam.Client{Binary: "transcribe", Model: "v4_ctc", Device: "cpu", CacheDir: "cache"}
+	if err != nil || cfg.recordings.Speech != want || cfg.recordings.LLM != nil {
 		t.Fatal("expected configured GigaAM and disabled LLM")
 	}
 	env["SPEECH_PROVIDER"] = "off"
@@ -135,13 +141,17 @@ func TestConfigErrorsHideValues(t *testing.T) {
 		{"WHISPER_BINARY", ""}, {"WHISPER_MODEL", ""}, {"GIGAAM_BINARY", ""},
 		{"GIGACHAT_AUTHORIZATION_KEY", ""}, {"GIGACHAT_AUTHORIZATION_KEY", "bad private"},
 		{"GIGACHAT_ROOT_CA_PEM", "private"},
+		{"GIGACHAT_TEMPERATURE", "NaN"}, {"GIGACHAT_TEMPERATURE", "private"}, {"GIGACHAT_SCOPE", "private"},
+		{"GIGACHAT_PART_BYTES", "0"}, {"GIGACHAT_PART_BYTES", "1"},
+		{"GIGAAM_DEVICE", "private"}, {"GIGAAM_MODEL", "/private/model"},
 	} {
 		env := map[string]string{
 			"DATABASE_URL": "host=test", "SPEECH_PROVIDER": "whispercpp", "LLM_PROVIDER": "gigachat",
 			"WHISPER_BINARY": "whisper-cli", "WHISPER_MODEL": "model.bin", "GIGACHAT_AUTHORIZATION_KEY": "private",
 		}
-		if tc.name == "GIGAAM_BINARY" {
+		if strings.HasPrefix(tc.name, "GIGAAM_") {
 			env["SPEECH_PROVIDER"] = "gigaam"
+			env["GIGAAM_BINARY"] = "transcribe"
 		}
 		env[tc.name] = tc.value
 		_, err := loadConfig(func(name string) string { return env[name] })

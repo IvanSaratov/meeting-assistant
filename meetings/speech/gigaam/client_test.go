@@ -13,7 +13,7 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech/gigaam"
 )
 
-func testClient(t *testing.T, script string) speech.Client {
+func testClient(t *testing.T, script string) gigaam.Client {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "gigaam transcribe")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700); err != nil {
@@ -23,7 +23,7 @@ func testClient(t *testing.T, script string) speech.Client {
 }
 
 func TestTranscribe(t *testing.T) {
-	client := testClient(t, `
+	var client speech.Client = testClient(t, `
 		test "$#" = 1
 		test "$1" = "-"
 		test "$(cat)" = "recording"
@@ -34,6 +34,43 @@ func TestTranscribe(t *testing.T) {
 	got, err := client.Transcribe(context.Background(), input)
 	if err != nil || got != "Созвон в четверг в 14:30." {
 		t.Fatalf("got %q, %v; want the transcript with punctuation", got, err)
+	}
+}
+
+func TestTranscribeOptions(t *testing.T) {
+	client := testClient(t, `
+		cat >/dev/null
+		printf '%s\n' "$@"
+	`)
+	for _, tc := range []struct {
+		model, device, cacheDir string
+		want                    string
+	}{
+		{"v4_rnnt", "auto", "", "-"},
+		{"", "cpu", "", "-\ncpu"},
+		{"v4_ctc", "", "", "-\nauto\nv4_ctc"},
+		{"", "mps", "local cache", "-\nmps\nv4_rnnt\nlocal cache"},
+	} {
+		client.Model, client.Device, client.CacheDir = tc.model, tc.device, tc.cacheDir
+		got, err := client.Transcribe(context.Background(), strings.NewReader("audio"))
+		if err != nil || got != tc.want {
+			t.Errorf("got arguments %q, %v; want %q", got, err, tc.want)
+		}
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
+	for _, tc := range []struct {
+		client gigaam.Client
+		want   error
+	}{
+		{gigaam.Client{Model: "models/v4_rnnt"}, gigaam.ErrInvalidModel},
+		{gigaam.Client{Model: "local.ckpt"}, gigaam.ErrInvalidModel},
+		{gigaam.Client{Device: "unknown"}, gigaam.ErrInvalidDevice},
+	} {
+		if err := tc.client.Validate(); !errors.Is(err, tc.want) {
+			t.Errorf("got %v, want %v", err, tc.want)
+		}
 	}
 }
 

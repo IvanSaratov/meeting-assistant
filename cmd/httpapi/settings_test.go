@@ -141,7 +141,7 @@ func TestServerHelp(t *testing.T) {
 	t.Setenv("PGPASSWORD", "private")
 	var output bytes.Buffer
 	_, err := readSettings([]string{"--help"}, "missing.env", &output)
-	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(output.String(), "gigachat-model") || strings.Contains(output.String(), "private") {
+	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(output.String(), "gigachat-scope") || strings.Contains(output.String(), "private") {
 		t.Fatal("expected help without reading configuration or showing secrets")
 	}
 }

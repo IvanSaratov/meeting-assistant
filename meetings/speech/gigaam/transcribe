@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Использование: $0 <запись|-> [mps|cpu]" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 4 ]; then
+    echo "Использование: $0 <запись|-> [auto|mps|cpu] [модель] [каталог кэша]" >&2
     exit 2
 fi
 root=$(CDPATH= cd "$(dirname "$0")" && pwd)
-export HOME="$root" XDG_CACHE_HOME="$root/.cache" TORCH_HOME="$root/.cache/torch"
+cache=${4:-"$root/.cache"}
+export HOME="$root" XDG_CACHE_HOME="$cache" TORCH_HOME="$cache/torch"
 test -x "$root/env/bin/python" || exit 3
 
 # Код передаём через -c, чтобы stdin остался доступен FFmpeg.
@@ -20,19 +21,30 @@ try:
     import torch
     from gigaam.vad_utils import get_vad_model
 
-    device = sys.argv[2] if len(sys.argv) == 3 else ("mps" if torch.backends.mps.is_available() else "cpu")
+    device, name, cache = sys.argv[2:]
+    if device == "auto":
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
     if device not in ("cpu", "mps"):
-        raise SystemExit("Выбери cpu или mps")
-    model = gigaam.load_model("v4_rnnt", device=device)
-    # Если детектор не загрузится, вернём код 3 до чтения аудио.
-    get_vad_model(next(model.parameters()).device, model_path=None)
+        raise SystemExit("Выбери auto, cpu или mps")
+    if Path(name).is_file():
+        raise SystemExit("Укажи имя модели GigaAM")
+    model_dir = str(Path(cache).resolve() / "gigaam") if cache else None
+    model = gigaam.load_model(name, device=device, download_root=model_dir)
+
+    # Детектор принимает путь к файлу. В новом кэше его сначала нужно скачать.
+    vad_path = None
+    if model_dir:
+        vad_path = str(Path(model_dir) / "vad.ckpt")
+        if not Path(vad_path).is_file():
+            gigaam.load_model("vad", device="cpu", download_root=model_dir)
+    get_vad_model(next(model.parameters()).device, model_path=vad_path)
 except Exception as error:
     print(error, file=sys.stderr)
     sys.exit(3)
 
 recording = "pipe:0" if sys.argv[1] == "-" else str(Path(sys.argv[1]).resolve(strict=True))
 try:
-    result = model.transcribe_longform(recording)
+    result = model.transcribe_longform(recording, vad_model_path=vad_path)
 except FileNotFoundError:
     sys.exit(3)
 except RuntimeError as error:
@@ -40,5 +52,7 @@ except RuntimeError as error:
         sys.exit(11)
     raise
 
-print(result["e2e"].text)
-' "$@"
+if isinstance(result, dict):
+    result = result["e2e"]
+print(result.text)
+' "$1" "${2:-auto}" "${3:-v4_rnnt}" "${4:-}"

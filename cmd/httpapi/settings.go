@@ -41,10 +41,17 @@ var serverOptions = map[string]string{
 	"speech_timeout":             "Время на чтение и распознавание записи",
 	"whisper_binary":             "Путь к whisper-cli",
 	"whisper_model":              "Путь к модели Whisper",
+	"whisper_language":           "Язык записи для Whisper",
 	"gigaam_binary":              "Путь к скрипту transcribe",
+	"gigaam_model":               "Модель GigaAM",
+	"gigaam_device":              "Устройство GigaAM (auto, cpu, mps)",
+	"gigaam_cache_dir":           "Каталог кэша GigaAM",
 	"llm_provider":               "Подготовка выжимки (off, test, gigachat)",
 	"llm_timeout":                "Общее время на чтение расшифровки и выжимку",
 	"gigachat_model":             "Модель GigaChat",
+	"gigachat_scope":             "Область доступа ключа GigaChat",
+	"gigachat_temperature":       "Температура GigaChat от 0 до 2",
+	"gigachat_part_bytes":        "Размер фрагмента расшифровки в байтах",
 	"gigachat_root_ca_pem":       "Корневые сертификаты GigaChat в PEM",
 	"ui_status_poll_interval":    "Интервал обновления статуса открытой встречи",
 	"ui_list_poll_interval":      "Интервал обновления списка встреч",
@@ -155,7 +162,8 @@ func readJSONSettings(path string) (map[string]string, error) {
 			var b bool
 			err = json.Unmarshal(raw, &b)
 			value = strconv.FormatBool(b)
-		case "database_max_open_conns", "worker_concurrency", "recording_max_mb", "meeting_description_length":
+		case "database_max_open_conns", "worker_concurrency", "recording_max_mb", "meeting_description_length",
+			"gigachat_part_bytes", "gigachat_temperature":
 			var n json.Number
 			err = json.Unmarshal(raw, &n)
 			value = n.String()

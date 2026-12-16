@@ -27,12 +27,19 @@
   "speech_timeout": "30m",
   "whisper_binary": "",
   "whisper_model": "",
+  "whisper_language": "ru",
   "gigaam_binary": "",
+  "gigaam_model": "v4_rnnt",
+  "gigaam_device": "auto",
+  "gigaam_cache_dir": "",
 
   "llm_provider": "off",
   "llm_timeout": "2m",
   "gigachat_model": "GigaChat-3-Ultra",
+  "gigachat_scope": "GIGACHAT_API_PERS",
   "gigachat_root_ca_pem": "",
+  "gigachat_temperature": 0,
+  "gigachat_part_bytes": 98304,
 
   "ui_status_poll_interval": "1500ms",
   "ui_list_poll_interval": "4s"

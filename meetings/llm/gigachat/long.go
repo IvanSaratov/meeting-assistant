@@ -3,7 +3,7 @@ package gigachat
 import "unicode/utf8"
 
 // В более длинных текстах модель пропускала поручения из середины встречи.
-const partBytes = 96 << 10
+const defaultPartBytes = 96 << 10
 
 const notesPrompt = "Прочитай фрагмент встречи целиком. Найди все явно зафиксированные договорённости и поручения, " +
 	"в том числе в начале и в конце фрагмента. Для каждой выпиши в отдельной строке близко к тексту, кто, что и к какому " +
@@ -19,12 +19,12 @@ const mergePrompt = "Подведи итог встречи по-русски б
 	"Каждое условие и его последствие скопируй дословно отдельным предложением. " +
 	"Не переноси детали из одного поручения в другое."
 
-func transcriptParts(text string) []string {
+func transcriptParts(text string, partBytes int) []string {
 	if len(text) <= partBytes {
 		return []string{text}
 	}
 	left, right := splitTranscript(text)
-	return append(transcriptParts(left), transcriptParts(right)...)
+	return append(transcriptParts(left, partBytes), transcriptParts(right, partBytes)...)
 }
 
 // Слева от середины ищем конец предложения, затем границу слова.

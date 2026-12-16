@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,9 +22,10 @@ func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func testClient(t *testing.T, transport transportFunc) *Client {
+func testClient(t *testing.T, cfg Config, transport transportFunc) *Client {
 	t.Helper()
-	c, err := NewClient(Config{AuthorizationKey: "test-key"})
+	cfg.AuthorizationKey = "test-key"
+	c, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,16 +49,20 @@ func chatAnswer(text string) *http.Response {
 	return response(200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":`+string(content)+`}}]}`)
 }
 
-func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
+func runChat(t *testing.T, cfg Config, text string, steps ...chatStep) (string, error) {
 	t.Helper()
+	scope := cfg.Scope
+	if scope == "" {
+		scope = "GIGACHAT_API_PERS"
+	}
 	authorized := false
-	var client llm.Client = testClient(t, func(r *http.Request) (*http.Response, error) {
+	var client llm.Client = testClient(t, cfg, func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.Header.Get("Accept") != "application/json" {
 			t.Fatalf("unexpected %s request headers", r.Method)
 		}
 		if !authorized {
 			if r.URL.String() != "https://ngw.devices.sberbank.ru:9443/api/v2/oauth" ||
-				r.Header.Get("Authorization") != "Basic test-key" || r.PostFormValue("scope") != "GIGACHAT_API_PERS" {
+				r.Header.Get("Authorization") != "Basic test-key" || r.PostFormValue("scope") != scope {
 				t.Fatal("invalid OAuth request")
 			}
 			id, err := uuid.Parse(r.Header.Get("RqUID"))
@@ -79,8 +85,8 @@ func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Model != "GigaChat-3-Ultra" || body.Temperature == nil || *body.Temperature != 0 {
-			t.Fatal("expected GigaChat-3-Ultra with temperature 0")
+		if body.Model != "GigaChat-3-Ultra" || body.Temperature == nil || *body.Temperature != cfg.Temperature {
+			t.Fatalf("expected GigaChat-3-Ultra with temperature %v", cfg.Temperature)
 		}
 		step := steps[0]
 		steps = steps[1:]
@@ -99,7 +105,7 @@ func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
 
 func TestSummarize(t *testing.T) {
 	const text = "В пятницу демонстрация.\nОльга проверит \"Каталог\"."
-	got, err := runChat(t, text, chatStep{prompt, text, chatAnswer(" Показ в пятницу.\n")})
+	got, err := runChat(t, Config{}, text, chatStep{prompt, text, chatAnswer(" Показ в пятницу.\n")})
 	if err != nil || got != "Показ в пятницу." {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -129,7 +135,7 @@ func TestSummarizeFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			c := testClient(t, func(r *http.Request) (*http.Response, error) {
+			c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 				calls++
 				if calls == tc.step {
 					return response(tc.status, tc.body), nil
@@ -147,14 +153,14 @@ func TestSummarizeFailure(t *testing.T) {
 func TestNoRedirect(t *testing.T) {
 	redirect := response(http.StatusTemporaryRedirect, "")
 	redirect.Header = http.Header{"Location": {"https://example.org/other"}}
-	got, err := runChat(t, "private text", chatStep{prompt, "private text", redirect})
+	got, err := runChat(t, Config{}, "private text", chatStep{prompt, "private text", redirect})
 	if got != "" || err != llm.ErrUnavailable {
 		t.Fatalf("got %q, %v; want redirect rejected", got, err)
 	}
 }
 
 func TestTransportFailure(t *testing.T) {
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("test-key: private transport details")
 	})
 	if got, err := c.Summarize(t.Context(), "text"); got != "" || err != llm.ErrUnavailable {
@@ -166,7 +172,7 @@ func TestCanceledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 		calls++
 		cancel()
 		return nil, r.Context().Err()
@@ -182,6 +188,24 @@ func TestInvalidConfig(t *testing.T) {
 	for _, cfg := range []Config{{}, {AuthorizationKey: "test-key", RootCAPEM: []byte("bad certificate")}} {
 		if c, err := NewClient(cfg); c != nil || err == nil || strings.Contains(err.Error(), "test-key") {
 			t.Fatal("invalid configuration must fail without exposing the key")
+		}
+	}
+}
+
+func TestInvalidParameters(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  Config
+		want error
+	}{
+		{Config{Scope: "GIGACHAT_API_PERS&other=value"}, ErrInvalidScope},
+		{Config{Temperature: -1}, ErrInvalidTemperature},
+		{Config{Temperature: 2.1}, ErrInvalidTemperature},
+		{Config{Temperature: math.NaN()}, ErrInvalidTemperature},
+		{Config{PartBytes: 1023}, ErrInvalidPartBytes},
+	} {
+		tc.cfg.AuthorizationKey = "test-key"
+		if c, err := NewClient(tc.cfg); c != nil || !errors.Is(err, tc.want) {
+			t.Fatalf("got %v, want %v", err, tc.want)
 		}
 	}
 }
