@@ -43,12 +43,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				Flags:  []cli.Flag{&cli.StringFlag{Name: "key", Usage: "Ключ для повторной отправки той же записи"}},
 				Action: c.load,
 			},
-			{Name: "status", ArgsUsage: "<id>", Usage: "Показать состояние встречи и обеих операций", Action: c.status},
-			{Name: "get", ArgsUsage: "<id>", Usage: "Получить расшифровку целиком", Action: c.readText},
-			{Name: "summary", ArgsUsage: "<id>", Usage: "Получить готовую выжимку", Action: c.readText},
-			{Name: "transcribe", ArgsUsage: "<id>", Usage: "Запустить расшифровку", Action: c.process},
-			{Name: "summarize", ArgsUsage: "<id>", Usage: "Подготовить выжимку по расшифровке", Action: c.process},
-			{Name: "retry", ArgsUsage: "<id> <transcribe|summarize>", Usage: "Повторить операцию после ошибки", Action: c.process},
+			{Name: "status", ArgsUsage: "<id>", Usage: "Показать состояние встречи и обеих операций", Action: meetingAction(c.status)},
+			{Name: "get", ArgsUsage: "<id>", Usage: "Получить расшифровку целиком", Action: meetingAction(c.readText)},
+			{Name: "summary", ArgsUsage: "<id>", Usage: "Получить готовую выжимку", Action: meetingAction(c.readText)},
+			{Name: "transcribe", ArgsUsage: "<id>", Usage: "Запустить расшифровку", Action: meetingAction(c.process)},
+			{Name: "summarize", ArgsUsage: "<id>", Usage: "Подготовить выжимку по расшифровке", Action: meetingAction(c.process)},
+			{Name: "retry", ArgsUsage: "<id> <transcribe|summarize>", Usage: "Повторить операцию после ошибки", Action: meetingAction(c.process)},
 		},
 	}
 	c.addSettings(cmd)
@@ -78,10 +78,23 @@ func usage(message string) error {
 	return &cliError{Code: "usage", Message: message}
 }
 
-func meetingID(cmd *cli.Command, count int) (int64, error) {
-	id, err := strconv.ParseInt(cmd.Args().First(), 10, 64)
-	if cmd.NArg() != count || err != nil || id <= 0 {
-		return 0, usage("Использование — meetings " + cmd.Name + " " + cmd.ArgsUsage + ". ID должен быть положительным целым числом.")
+func meetingAction(run func(context.Context, int64, string) error) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
+		path, count := cmd.Name, 1
+		switch cmd.Name {
+		case "get":
+			path = "transcript"
+		case "retry":
+			op := cmd.Args().Get(1)
+			if op != "transcribe" && op != "summarize" {
+				return usage("Использование — meetings retry <id> <transcribe|summarize>")
+			}
+			path, count = op+"/retry", 2
+		}
+		id, err := strconv.ParseInt(cmd.Args().First(), 10, 64)
+		if err != nil || id <= 0 || cmd.NArg() != count {
+			return usage("Использование — meetings " + cmd.Name + " " + cmd.ArgsUsage + ". ID должен быть положительным целым числом.")
+		}
+		return run(ctx, id, fmt.Sprintf("/meetings/%d/%s", id, path))
 	}
-	return id, nil
 }

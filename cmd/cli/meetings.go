@@ -49,12 +49,8 @@ func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 	return w.Flush()
 }
 
-func (c *client) status(ctx context.Context, cmd *cli.Command) error {
-	id, err := meetingID(cmd, 1)
-	if err != nil {
-		return err
-	}
-	resp, err := c.request(ctx, "GET", fmt.Sprintf("/meetings/%d/status", id))
+func (c *client) status(ctx context.Context, id int64, path string) error {
+	resp, err := c.request(ctx, "GET", path)
 	if err != nil {
 		return err
 	}
