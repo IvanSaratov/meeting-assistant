@@ -3,6 +3,7 @@ package gigachat
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -91,7 +92,7 @@ func TestTranscriptParts(t *testing.T) {
 		{strings.Repeat("🌳", 40001), ""},
 		{strings.Repeat("a", defaultPartBytes), ""},
 	} {
-		parts := transcriptParts(tc.text, defaultPartBytes)
+		parts := slices.Collect(transcriptParts(tc.text, defaultPartBytes))
 		if strings.Join(parts, "") != tc.text {
 			t.Fatal("lost part of the transcript")
 		}
@@ -106,5 +107,35 @@ func TestTranscriptParts(t *testing.T) {
 				t.Fatalf("expected a split after %q", tc.suffix)
 			}
 		}
+	}
+}
+
+func BenchmarkTranscriptParts(b *testing.B) {
+	const sentence = "Мы обсудили план. "
+	text := strings.Repeat(sentence, (1<<20)/len(sentence))
+	for _, tc := range []struct {
+		name, text string
+		firstOnly  bool
+	}{
+		{"160KiB", text[:160<<10], false},
+		{"1MiB", text, false},
+		{"1MiB/first", text, true},
+		{"1MiB/no-punctuation", strings.Repeat("план дня ", 1<<16), false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				size := 0
+				for part := range transcriptParts(tc.text, defaultPartBytes) {
+					size += len(part)
+					if tc.firstOnly {
+						break
+					}
+				}
+				if size == 0 {
+					b.Fatal("no transcript parts")
+				}
+			}
+		})
 	}
 }

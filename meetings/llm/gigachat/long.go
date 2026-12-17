@@ -2,6 +2,7 @@ package gigachat
 
 import (
 	_ "embed"
+	"iter"
 	"unicode/utf8"
 )
 
@@ -14,12 +15,18 @@ var notesPrompt string
 //go:embed prompts/merge.txt
 var mergePrompt string
 
-func transcriptParts(text string, partBytes int) []string {
+func transcriptParts(text string, partBytes int) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		yieldParts(text, partBytes, yield)
+	}
+}
+
+func yieldParts(text string, partBytes int, yield func(string) bool) bool {
 	if len(text) <= partBytes {
-		return []string{text}
+		return yield(text)
 	}
 	left, right := splitTranscript(text)
-	return append(transcriptParts(left, partBytes), transcriptParts(right, partBytes)...)
+	return yieldParts(left, partBytes, yield) && yieldParts(right, partBytes, yield)
 }
 
 // Слева от середины ищем конец предложения, затем границу слова.

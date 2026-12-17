@@ -130,12 +130,12 @@ func (c *Client) Summarize(ctx context.Context, transcript string) (string, erro
 		return c.complete(ctx, token, prompt, transcript)
 	}
 	var notes strings.Builder
-	for i, part := range transcriptParts(transcript, c.partBytes) {
+	for part := range transcriptParts(transcript, c.partBytes) {
 		text, err := c.complete(ctx, token, notesPrompt, part)
 		if err != nil {
 			return "", err
 		}
-		if i > 0 {
+		if notes.Len() > 0 {
 			notes.WriteString("\n\n")
 		}
 		if notes.Len()+len(text) > c.partBytes {
