@@ -22,5 +22,9 @@ RUN for file in v4_rnnt.ckpt v4_rnnt_e2e_tokenizer.model v4_rnnt_raw_tokenizer.m
 COPY --chmod=755 meetings/speech/gigaam/transcribe /opt/gigaam/transcribe
 RUN mkdir -p /var/lib/meetings && chown 65532:65532 /var/lib/meetings
 COPY --from=build /out/ /usr/local/bin/
+ENV GIGAAM_BINARY=/opt/gigaam/transcribe \
+    GIGAAM_CACHE_DIR=/opt/gigaam/.cache \
+    GIGAAM_MODEL=v4_rnnt \
+    GIGAAM_DEVICE=cpu
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/httpapi"]
