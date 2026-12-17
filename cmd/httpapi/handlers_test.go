@@ -17,8 +17,33 @@ import (
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/waveform"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
+
+func TestWaveformHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		data  waveform.Data
+		err   error
+		code  int
+		want  string
+	}{
+		{"ready", waveform.Data{DurationMS: 30, Peaks: []byte{0, 255, 128}}, nil, 200, `{"state":"ready","duration_ms":30,"peaks":"AP+A"}`},
+		{"pending", waveform.Data{}, nil, 200, `{"state":"pending"}`},
+		{"unavailable", waveform.Data{}, nil, 200, `{"state":"unavailable"}`},
+		{"", waveform.Data{}, storage.ErrMeetingNotFound, 404, `{"error":"meeting_not_found"}`},
+		{"", waveform.Data{}, storage.ErrDatabaseUnavailable, 503, `{"error":"database_unavailable"}`},
+	} {
+		h := handlers{readWaveform: func(ctx context.Context, id int64) (string, waveform.Data, error) {
+			if id != 42 {
+				t.Fatalf("unexpected meeting ID %d", id)
+			}
+			return tc.state, tc.data, tc.err
+		}}
+		checkJSON(t, requestAPI(h, "GET", "/meetings/42/waveform"), tc.code, tc.want)
+	}
+}
 
 func TestUploadStreamsRecording(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

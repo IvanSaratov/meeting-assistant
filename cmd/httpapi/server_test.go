@@ -94,11 +94,16 @@ func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
 	listener := testListener(t, "127.0.0.1:0")
 	listener.Close()
 	stopped := make(chan struct{})
+	waveformsStopped := make(chan struct{})
 	app := application{worker: workerFunc(func(ctx context.Context) error {
 		<-ctx.Done()
 		close(stopped)
 		return ctx.Err()
 	})}
+	app.runWaveforms = func(ctx context.Context) {
+		<-ctx.Done()
+		close(waveformsStopped)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := app.serve(ctx, listener, httpConfig{})
@@ -109,6 +114,11 @@ func TestServeStopsWorkerOnHTTPFailure(t *testing.T) {
 	case <-stopped:
 	default:
 		t.Fatal("server returned before the worker stopped")
+	}
+	select {
+	case <-waveformsStopped:
+	default:
+		t.Fatal("server returned before waveform processing stopped")
 	}
 }
 

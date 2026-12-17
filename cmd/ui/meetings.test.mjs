@@ -36,6 +36,14 @@ test('server and network errors never appear as empty lists or raw responses', a
   await assert.rejects(listMeetings(), /соединение/)
 })
 
+test('give WebKit the media type for M4A without changing the original bytes', async t => {
+  const audio = new Blob(['\0\0\0 ftypM4A '], { type: 'application/octet-stream' })
+  t.mock.method(globalThis, 'fetch', async () => new Response(audio))
+  const file = await readOriginal(42)
+  assert.equal(file.type, 'audio/mp4')
+  assert.deepEqual(await file.arrayBuffer(), await audio.arrayBuffer())
+})
+
 test('status and original belong to the selected meeting and audio loading is cancellable', async t => {
   const { signal } = new AbortController()
   const audio = new Uint8Array([0, 128, 255])

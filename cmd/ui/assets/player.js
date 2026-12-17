@@ -1,9 +1,13 @@
 import { originalURL, readOriginal } from './api.js'
 import { timecode } from './meetings.js'
+import { bars, watchWaveform } from './waveform.js'
 
 const audio = document.querySelector('audio')
 const button = document.querySelector('#playback')
 const seek = document.querySelector('#seek')
+const timeline = document.querySelector('#timeline')
+const waveform = document.querySelector('#waveform')
+const peaks = document.querySelector('#peaks')
 const speed = document.querySelector('#speed')
 const download = document.querySelector('#download')
 const error = document.querySelector('#audio-error')
@@ -11,6 +15,22 @@ const duration = document.querySelector('#duration')
 const position = document.querySelector('#position')
 let meetingID
 let loading
+let wave
+let stopWaveform
+
+function drawWaveform() {
+  if (!wave) return
+  const { clientWidth: width, clientHeight: height } = waveform
+  const values = bars(wave.peaks, width)
+  const path = values.map((value, i) => {
+    const x = Math.round((i + 0.5) * width / values.length)
+    const size = Math.max(1, Math.round(value / 255 * (height - 4)))
+    return `M${x} ${(height - size) / 2}v${size}`
+  })
+  peaks.setAttribute('d', path.join(''))
+}
+
+new ResizeObserver(drawWaveform).observe(timeline)
 
 function playbackState() {
   button.setAttribute('aria-label', audio.paused ? 'Воспроизвести запись' : 'Пауза')
@@ -19,20 +39,20 @@ function playbackState() {
 
 function showPosition(seconds) {
   seek.value = seconds
-  seek.style.setProperty('--played', 100 * seek.valueAsNumber / seek.max + '%')
+  timeline.style.setProperty('--played', 100 * seek.valueAsNumber / seek.max + '%')
   position.textContent = timecode(seconds)
   const label = seek.disabled ? position.textContent : position.textContent + ' из ' + duration.textContent
   seek.setAttribute('aria-valuetext', label)
 }
 
-export function clearAudio() {
+function resetPlayback() {
   loading?.abort()
   loading = null
   audio.pause()
   if (audio.src) URL.revokeObjectURL(audio.src)
   audio.removeAttribute('src')
   audio.load()
-  duration.textContent = '–:––'
+  duration.textContent = wave ? timecode(wave.duration_ms / 1000) : '–:––'
   seek.disabled = true
   seek.max = 1
   showPosition(0)
@@ -40,15 +60,27 @@ export function clearAudio() {
   playbackState()
 }
 
+export function clearAudio() {
+  stopWaveform?.()
+  wave = null
+  peaks.removeAttribute('d')
+  resetPlayback()
+}
+
 export function setupPlayer(id) {
   clearAudio()
   meetingID = id
   error.hidden = true
   download.href = originalURL(id)
+  stopWaveform = watchWaveform(id, Number(document.body.dataset.statusPollMs), data => {
+    wave = data
+    if (seek.disabled && !button.disabled) duration.textContent = timecode(wave.duration_ms / 1000)
+    drawWaveform()
+  })
 }
 
 function playbackFailed(message) {
-  clearAudio()
+  resetPlayback()
   error.textContent = message || 'Не удалось воспроизвести запись. Попробуйте снова или скачайте оригинал.'
   error.hidden = false
 }
@@ -74,8 +106,7 @@ button.onclick = async () => {
   }
   try {
     if (file) {
-      // slice(0) убирает application/octet-stream, чтобы браузер сам определил формат.
-      audio.src = URL.createObjectURL(file.slice(0))
+      audio.src = URL.createObjectURL(file)
       button.disabled = false
     }
     await audio.play()

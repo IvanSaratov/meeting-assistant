@@ -18,6 +18,7 @@ import (
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
+	"github.com/IvanSaratov/meeting-assistant/meetings/waveform"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
@@ -115,9 +116,16 @@ func newApplication(db *sql.DB, cfg config) (*application, error) {
 	if err != nil {
 		return nil, err
 	}
+	waves := waveform.Worker{
+		Store:         store,
+		OpenRecording: recordings.OpenRecording,
+		TempDir:       cfg.recordings.TempDir,
+		PollInterval:  cfg.worker.PollInterval,
+	}
 	return &application{
-		handler:              handlers{recordings: recordings, pollIntervals: cfg.pollIntervals}.routes(),
+		handler:              handlers{recordings: recordings, readWaveform: store.Waveform, pollIntervals: cfg.pollIntervals}.routes(),
 		worker:               pool,
+		runWaveforms:         waves.Run,
 		failInterruptedTasks: store.FailInterruptedTasks,
 		cleanupTimeout:       cfg.cleanupTimeout,
 	}, nil

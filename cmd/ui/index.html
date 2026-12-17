@@ -93,7 +93,14 @@
           <audio preload="none"></audio>
           <button id="playback" aria-label="Воспроизвести запись"><svg><use href="#play"/></svg></button>
           <div class="times"><span id="position">0:00</span> / <span id="duration">–:––</span></div>
-          <input type="range" id="seek" min="0" max="1" value="0" step="any" disabled aria-label="Позиция воспроизведения">
+          <div id="timeline">
+            <svg id="waveform" aria-hidden="true">
+              <clipPath id="elapsed"><rect height="100%"/></clipPath>
+              <path id="peaks"/>
+              <use href="#peaks" clip-path="url(#elapsed)"/>
+            </svg>
+            <input type="range" id="seek" min="0" max="1" value="0" step="any" disabled aria-label="Позиция воспроизведения">
+          </div>
           <select id="speed" aria-label="Скорость воспроизведения" title="Скорость воспроизведения">
             <option value="0.75">0,75×</option>
             <option value="1" selected>1×</option>

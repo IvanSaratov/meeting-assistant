@@ -85,6 +85,19 @@ func (h handlers) status(w http.ResponseWriter, r *http.Request, id int64) {
 	writeJSON(w, http.StatusOK, statusResponse(status))
 }
 
+func (h handlers) waveform(w http.ResponseWriter, r *http.Request, id int64) {
+	state, data, err := h.readWaveform(r.Context(), id)
+	if err != nil {
+		writeMeetingError(w, err, "action", "waveform", "meeting_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		State      string `json:"state"`
+		DurationMS int64  `json:"duration_ms,omitempty"`
+		Peaks      []byte `json:"peaks,omitempty"`
+	}{state, data.DurationMS, data.Peaks})
+}
+
 func (h handlers) result(op worker.Operation) http.HandlerFunc {
 	return withMeetingID(func(w http.ResponseWriter, r *http.Request, id int64) {
 		text, err := h.recordings.ReadResult(r.Context(), id, op)

@@ -16,13 +16,18 @@ import (
 type application struct {
 	handler              http.Handler
 	worker               worker.Worker
+	runWaveforms         func(context.Context)
 	failInterruptedTasks func(context.Context) error
 	cleanupTimeout       time.Duration
 }
 
 func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {
-	// Сервер и воркер используют один пул БД. Перед его закрытием ждём обоих.
+	// До закрытия общей БД дожидаемся HTTP-запросов и обоих обработчиков.
 	ctx, stop := context.WithCancel(ctx)
+	var waves sync.WaitGroup
+	if app.runWaveforms != nil {
+		waves.Go(func() { app.runWaveforms(ctx) })
+	}
 	workerDone := make(chan error, 1)
 	go func() {
 		err := app.runWorker(ctx)
@@ -35,6 +40,7 @@ func (app *application) serve(ctx context.Context, listener net.Listener, cfg ht
 
 	httpErr := serveHTTP(ctx, listener, app.handler, cfg)
 	stop()
+	waves.Wait()
 	workerErr := <-workerDone
 	if errors.Is(workerErr, worker.ErrShutdownTimeout) {
 		slog.Warn("worker shutdown timed out")

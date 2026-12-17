@@ -13,11 +13,13 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
+	"github.com/IvanSaratov/meeting-assistant/meetings/waveform"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
 type handlers struct {
 	pollIntervals ui.PollIntervals
+	readWaveform  func(context.Context, int64) (string, waveform.Data, error)
 	recordings    interface {
 		AcceptRecording(context.Context, string, io.Reader) (int64, error)
 		OpenRecording(context.Context, int64) (io.ReadCloser, error)
@@ -36,6 +38,7 @@ func (h handlers) routes() http.Handler {
 	mux.HandleFunc("POST /meetings", h.upload)
 	mux.HandleFunc("GET /meetings", h.list)
 	mux.HandleFunc("GET /meetings/{id}/status", withMeetingID(h.status))
+	mux.HandleFunc("GET /meetings/{id}/waveform", withMeetingID(h.waveform))
 	mux.HandleFunc("GET /meetings/{id}/transcript", h.result(worker.OperationTranscribe))
 	mux.HandleFunc("GET /meetings/{id}/summary", h.result(worker.OperationSummarize))
 	for _, op := range []worker.Operation{worker.OperationTranscribe, worker.OperationSummarize} {

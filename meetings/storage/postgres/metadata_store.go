@@ -22,9 +22,14 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 		return 0, errNoDatabase
 	}
 
-	const insert = `INSERT INTO meetings (original_key, sha256, size_bytes)
+	const insert = `WITH new_meeting AS (
+		INSERT INTO meetings (original_key, sha256, size_bytes)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (original_key) DO NOTHING RETURNING id`
+		ON CONFLICT (original_key) DO NOTHING RETURNING id
+	)
+	INSERT INTO meeting_waveforms (meeting_id, state)
+	SELECT id, 'pending' FROM new_meeting
+	RETURNING meeting_id`
 	var id int64
 	err := s.db.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
 	if err == nil {

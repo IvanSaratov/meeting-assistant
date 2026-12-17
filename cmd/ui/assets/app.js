@@ -221,7 +221,9 @@ $('#summarize').onclick = event => run('summary', event)
 $('#check').onclick = checkStatus
 $('#refresh-list').onclick = loadList
 window.addEventListener('pageshow', event => {
-  if (event.persisted) loadList()
+  if (!event.persisted) return
+  if (current) setupPlayer(current.meeting_id)
+  loadList()
 })
 $('#retry-list').onclick = loadList
 mobile.onchange = () => {

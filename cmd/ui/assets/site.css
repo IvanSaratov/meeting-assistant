@@ -208,12 +208,32 @@ footer { grid-column: 1 / -1; background: var(--page); border-top: 1px solid var
 #playback svg { width: 22px; height: 22px; }
 .times { white-space: nowrap; }
 #duration { color: var(--muted); }
-#seek {
-  appearance: none;
+#timeline {
+  position: relative;
   width: 0;
   min-width: 40px;
-  height: 40px;
   flex: 1;
+}
+#waveform {
+  position: absolute;
+  left: 8px;
+  width: calc(100% - 16px);
+  height: 100%;
+  stroke: var(--track);
+  stroke-width: 2;
+  pointer-events: none;
+}
+#waveform use { stroke: var(--accent); }
+#elapsed rect { width: var(--played, 0%); }
+#waveform:has(path[d]) + #seek { background: none; }
+#waveform:has(path[d]) + #seek:disabled { opacity: 0; }
+#seek {
+  display: block;
+  position: relative;
+  appearance: none;
+  width: 100%;
+  height: 40px;
+  margin: 0;
   background: linear-gradient(to right, var(--accent) var(--played, 0%), var(--track) 0) center / 100% 6px no-repeat;
   cursor: pointer;
 }
@@ -296,7 +316,7 @@ form > p { margin-top: 16px; }
     padding: 12px var(--inset) calc(6px + env(safe-area-inset-bottom));
   }
   #playback { width: 44px; height: 44px; }
-  #seek { grid-row: 2; grid-column: 1 / -1; margin: 0; width: 100%; height: 32px; }
+  #timeline { grid-row: 2; grid-column: 1 / -1; width: 100%; }
   .times { white-space: normal; font-size: .875rem; }
   dialog { padding: 18px; }
   #notice { margin-top: 6vh; }
