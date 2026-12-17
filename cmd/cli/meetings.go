@@ -21,24 +21,24 @@ func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 	if cmd.NArg() != 0 {
 		return usage("Использование — meetings list")
 	}
-	resp, err := c.request(ctx, "GET", "/meetings")
-	if err != nil {
-		return err
-	}
 	var items []api.Meeting
-	if json.Unmarshal(resp.body, &items) != nil || items == nil {
-		return invalidResponse
+	resp, failure := c.request(ctx, "GET", "/meetings", &items)
+	if failure != nil {
+		return failure
+	}
+	if items == nil {
+		return invalidResponse()
 	}
 	for _, item := range items {
 		if !validMeeting(item) {
-			return invalidResponse
+			return invalidResponse()
 		}
 	}
 	if c.json {
 		return json.NewEncoder(c.out).Encode(json.RawMessage(resp.body))
 	}
 	if len(items) == 0 {
-		_, err = fmt.Fprintln(c.out, "Встреч пока нет.")
+		_, err := fmt.Fprintln(c.out, "Встреч пока нет.")
 		return err
 	}
 	w := tabwriter.NewWriter(c.out, 0, 4, 2, ' ', 0)
@@ -50,13 +50,13 @@ func (c *client) list(ctx context.Context, cmd *cli.Command) error {
 }
 
 func (c *client) status(ctx context.Context, id int64, path string) error {
-	resp, err := c.request(ctx, "GET", path)
-	if err != nil {
-		return err
-	}
 	var m api.Meeting
-	if json.Unmarshal(resp.body, &m) != nil || !validMeeting(m) || m.ID != id || m.Transcription.State == "" || m.Summary.State == "" {
-		return invalidResponse
+	resp, failure := c.request(ctx, "GET", path, &m)
+	if failure != nil {
+		return failure
+	}
+	if !validMeeting(m) || m.ID != id || m.Transcription.State == "" || m.Summary.State == "" {
+		return invalidResponse()
 	}
 	if c.json {
 		return json.NewEncoder(c.out).Encode(json.RawMessage(resp.body))
@@ -82,6 +82,6 @@ func (c *client) status(ctx context.Context, id int64, path string) error {
 	if m.Message != "" {
 		fmt.Fprintf(&out, "Последняя ошибка: %s\n", m.Message)
 	}
-	_, err = io.WriteString(c.out, out.String())
+	_, err := io.WriteString(c.out, out.String())
 	return err
 }

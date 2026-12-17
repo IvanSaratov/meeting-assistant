@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
+	"unicode/utf8"
 
 	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 )
@@ -28,38 +30,46 @@ type cliError struct {
 
 func (e *cliError) Error() string { return e.Message }
 
-var invalidResponse = &cliError{Code: "invalid_response", Message: "Сервер вернул некорректный ответ."}
-
-type response struct {
-	status    int
-	body      []byte
-	mediaType string
+func invalidResponse() *cliError {
+	return &cliError{Code: "invalid_response", Message: "Сервер вернул некорректный ответ."}
 }
 
-func (c *client) request(ctx context.Context, method, path string) (*response, error) {
+type response struct {
+	status int
+	body   []byte
+}
+
+func (c *client) request(ctx context.Context, method, path string, dst any, extraStatus ...int) (*response, *cliError) {
 	req, err := http.NewRequestWithContext(ctx, method, c.url+path, nil)
 	if err != nil {
 		return nil, usage("Проверьте адрес сервера.")
 	}
-	return c.send(req, serverError)
+	return c.send(req, dst, serverError, extraStatus...)
 }
 
-func (c *client) send(req *http.Request, onError func(*http.Response) *cliError) (*response, error) {
+func (c *client) send(req *http.Request, dst any, onError func(*http.Response) *cliError, extraStatus ...int) (*response, *cliError) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, requestError(err)
 	}
 	defer resp.Body.Close()
-	accepted := resp.StatusCode == http.StatusAccepted && req.Method == http.MethodPost && req.Body == nil
-	if resp.StatusCode != http.StatusOK && !accepted {
+	if resp.StatusCode != http.StatusOK && !slices.Contains(extraStatus, resp.StatusCode) {
 		return nil, onError(resp)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, requestError(err)
 	}
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return &response{status: resp.StatusCode, body: body, mediaType: mediaType}, nil
+	if text, ok := dst.(*string); ok {
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaType != "text/plain" || len(body) == 0 || !utf8.Valid(body) {
+			return nil, invalidResponse()
+		}
+		*text = string(body)
+	} else if json.Unmarshal(body, dst) != nil {
+		return nil, invalidResponse()
+	}
+	return &response{status: resp.StatusCode, body: body}, nil
 }
 
 var serverMessages = map[string]string{

@@ -74,7 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func usage(message string) error {
+func usage(message string) *cliError {
 	return &cliError{Code: "usage", Message: message}
 }
 

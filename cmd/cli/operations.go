@@ -6,48 +6,39 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"unicode/utf8"
 
 	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 )
 
 func (c *client) readText(ctx context.Context, _ int64, path string) error {
-	resp, err := c.request(ctx, "GET", path)
-	if err != nil {
-		return err
+	var text string
+	if _, failure := c.request(ctx, "GET", path, &text); failure != nil {
+		return failure
 	}
-	if resp.mediaType != "text/plain" || len(resp.body) == 0 || !utf8.Valid(resp.body) {
-		return invalidResponse
-	}
-	return c.printText(string(resp.body))
+	return c.printText(text)
 }
 
 func (c *client) process(ctx context.Context, id int64, path string) error {
-	resp, err := c.request(ctx, http.MethodPost, path)
-	if err != nil {
-		return err
-	}
 	var result struct {
 		api.Task
 		api.TextResult
 	}
-	if json.Unmarshal(resp.body, &result) != nil {
-		return invalidResponse
+	resp, failure := c.request(ctx, http.MethodPost, path, &result, http.StatusAccepted)
+	if failure != nil {
+		return failure
 	}
-	if resp.status == http.StatusAccepted {
-		if result.TaskID <= 0 || result.Text != "" {
-			return invalidResponse
-		}
+	switch {
+	case resp.status == http.StatusOK && result.Text != "" && result.TaskID == 0:
+		return c.printText(result.Text)
+	case resp.status == http.StatusAccepted && result.TaskID > 0 && result.Text == "":
 		if c.json {
 			return json.NewEncoder(c.out).Encode(result.Task)
 		}
-		_, err = fmt.Fprintf(c.out, "ID задачи: %d\nПроверить состояние: meetings status %d\n", result.TaskID, id)
+		_, err := fmt.Fprintf(c.out, "ID задачи: %d\nПроверить состояние: meetings status %d\n", result.TaskID, id)
 		return err
+	default:
+		return invalidResponse()
 	}
-	if result.Text == "" || result.TaskID != 0 {
-		return invalidResponse
-	}
-	return c.printText(result.Text)
 }
 
 func (c *client) printText(text string) error {

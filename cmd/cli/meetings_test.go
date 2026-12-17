@@ -10,7 +10,7 @@ import (
 
 func TestList(t *testing.T) {
 	isolatedCLI(t)
-	const body = `[{"meeting_id":92,"state":"uploaded","created_at":"2026-01-02T03:04:05Z","description":"Проверка"}]`
+	const body = `[{"meeting_id":92,"state":"uploaded","created_at":"2026-01-02T03:04:05Z","description":"Проверка","extra":123}]`
 	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/meetings" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)

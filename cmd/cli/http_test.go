@@ -29,6 +29,7 @@ func TestCLIResponseErrors(t *testing.T) {
 		body, code string
 	}{
 		{"list", 500, "private details", "http_error"},
+		{"list", 202, "[]", "http_error"},
 		{"list", 200, "{", "invalid_response"},
 		{"list", 200, "null", "invalid_response"},
 		{"list", 200, "[{}]", "invalid_response"},
