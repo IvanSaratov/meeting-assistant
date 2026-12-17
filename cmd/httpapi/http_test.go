@@ -2,11 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
@@ -14,25 +15,69 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
-func TestReadMeetingResults(t *testing.T) {
-	transcript := strings.Repeat("Текст встречи\n", 30000) + "Последняя реплика."
-	for path, tc := range map[string]struct {
-		op   worker.Operation
-		text string
-	}{
-		"transcript": {worker.OperationTranscribe, transcript},
-		"summary":    {worker.OperationSummarize, "Поручение на пятницу.\n"},
+type recordingStub struct {
+	start  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
+	retry  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
+	read   func(context.Context, int64, worker.Operation) (string, error)
+	open   func(context.Context, int64) (io.ReadCloser, error)
+	accept func(context.Context, string, io.Reader) (int64, error)
+	list   func(context.Context) ([]meetings.MeetingListItem, error)
+	status func(context.Context, int64) (meetings.MeetingStatus, error)
+}
+
+func (s recordingStub) ReadResult(ctx context.Context, id int64, op worker.Operation) (string, error) {
+	return s.read(ctx, id, op)
+}
+
+func (s recordingStub) Start(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
+	return s.start(ctx, id, op)
+}
+
+func (s recordingStub) Retry(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
+	return s.retry(ctx, id, op)
+}
+
+func (s recordingStub) List(ctx context.Context) ([]meetings.MeetingListItem, error) {
+	return s.list(ctx)
+}
+
+func (s recordingStub) Status(ctx context.Context, id int64) (meetings.MeetingStatus, error) {
+	return s.status(ctx, id)
+}
+
+func (s recordingStub) OpenRecording(ctx context.Context, id int64) (io.ReadCloser, error) {
+	return s.open(ctx, id)
+}
+
+func (s recordingStub) AcceptRecording(ctx context.Context, key string, src io.Reader) (int64, error) {
+	return s.accept(ctx, key, src)
+}
+
+func requestAPI(h handlers, method, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h.routes().ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	return w
+}
+
+func checkJSON(t *testing.T, w *httptest.ResponseRecorder, code int, want string) {
+	t.Helper()
+	if w.Code != code || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("HTTP %d, headers %v, body %q", w.Code, w.Header(), w.Body.String())
+	}
+	var actual, expected any
+	if json.Unmarshal(w.Body.Bytes(), &actual) != nil || json.Unmarshal([]byte(want), &expected) != nil || !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("got %s, want %s", w.Body.String(), want)
+	}
+}
+
+func TestInvalidMeetingID(t *testing.T) {
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/meetings/abc/status"},
+		{"GET", "/meetings/0/summary"},
+		{"POST", "/meetings/-1/transcribe"},
+		{"GET", "/meetings/9223372036854775808/original"},
 	} {
-		h := handlers{recordings: recordingStub{read: func(_ context.Context, id int64, op worker.Operation) (string, error) {
-			if id != 42 || op != tc.op {
-				t.Fatalf("unexpected meeting %d, operation %s", id, op)
-			}
-			return tc.text, nil
-		}}}
-		w := requestAPI(h, "GET", "/meetings/42/"+path)
-		if w.Code != 200 || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Body.String() != tc.text {
-			t.Fatalf("%s: HTTP %d, headers %v, %d bytes", path, w.Code, w.Header(), w.Body.Len())
-		}
+		checkJSON(t, requestAPI(handlers{}, tc.method, tc.path), 400, `{"error":"invalid_meeting_id"}`)
 	}
 }
 

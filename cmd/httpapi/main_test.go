@@ -13,48 +13,9 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
-
-type recordingStub struct {
-	start  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
-	retry  func(context.Context, int64, worker.Operation) (meetings.StartResult, error)
-	read   func(context.Context, int64, worker.Operation) (string, error)
-	open   func(context.Context, int64) (io.ReadCloser, error)
-	accept func(context.Context, string, io.Reader) (int64, error)
-	list   func(context.Context) ([]meetings.MeetingListItem, error)
-	status func(context.Context, int64) (meetings.MeetingStatus, error)
-}
-
-func (s recordingStub) ReadResult(ctx context.Context, id int64, op worker.Operation) (string, error) {
-	return s.read(ctx, id, op)
-}
-
-func (s recordingStub) Start(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
-	return s.start(ctx, id, op)
-}
-
-func (s recordingStub) Retry(ctx context.Context, id int64, op worker.Operation) (meetings.StartResult, error) {
-	return s.retry(ctx, id, op)
-}
-
-func (s recordingStub) List(ctx context.Context) ([]meetings.MeetingListItem, error) {
-	return s.list(ctx)
-}
-
-func (s recordingStub) Status(ctx context.Context, id int64) (meetings.MeetingStatus, error) {
-	return s.status(ctx, id)
-}
-
-func (s recordingStub) OpenRecording(ctx context.Context, id int64) (io.ReadCloser, error) {
-	return s.open(ctx, id)
-}
-
-func (s recordingStub) AcceptRecording(ctx context.Context, key string, src io.Reader) (int64, error) {
-	return s.accept(ctx, key, src)
-}
 
 func TestLogLevel(t *testing.T) {
 	var output bytes.Buffer
