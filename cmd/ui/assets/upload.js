@@ -1,10 +1,10 @@
-import { delivery } from './meetings.js'
+import { delivery } from './api.js'
 
 const dialog = document.querySelector('#upload-dialog')
 const file = dialog.querySelector('#file')
-const drop = dialog.querySelector('#drop')
 const send = dialog.querySelector('#send')
 const error = dialog.querySelector('#upload-error')
+const size = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 })
 
 let upload
 let pending
@@ -26,7 +26,10 @@ function select(files) {
   const selected = files[0]
   reset()
   dialog.querySelector('#filename').textContent = selected.name
-  dialog.querySelector('#filesize').textContent = selected.size.toLocaleString('ru') + ' байт · Выбрать другой'
+  const bytes = selected.size
+  const label = bytes < 1024 ? bytes + ' Б'
+    : bytes < 1024 ** 2 ? size.format(bytes / 1024) + ' КиБ' : size.format(bytes / 1024 ** 2) + ' МиБ'
+  dialog.querySelector('#filesize').textContent = label + ' · Выбрать другой файл'
   try {
     if (files.length !== 1) throw new Error('Выберите одну запись.')
     upload = delivery(selected)
@@ -41,15 +44,19 @@ file.onchange = () => {
   select(file.files)
   file.value = ''
 }
-drop.ondragover = event => {
-  event.preventDefault()
-  drop.classList.add('dragging')
-}
-drop.ondragleave = () => drop.classList.remove('dragging')
-drop.ondrop = event => {
-  event.preventDefault()
-  drop.classList.remove('dragging')
-  select(event.dataTransfer.files)
+for (const drop of document.querySelectorAll('#drop, #notice')) {
+  drop.ondragover = event => {
+    event.preventDefault()
+    drop.classList.add('dragging')
+  }
+  drop.ondragleave = () => drop.classList.remove('dragging')
+  drop.ondrop = event => {
+    event.preventDefault()
+    drop.classList.remove('dragging')
+    if (!event.dataTransfer.files.length) return
+    if (!dialog.open) dialog.showModal()
+    select(event.dataTransfer.files)
+  }
 }
 
 dialog.querySelector('form').onsubmit = async event => {

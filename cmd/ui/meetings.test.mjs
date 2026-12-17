@@ -1,9 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  delivery, initialView, isBusy, operationChanged, processMeeting,
-  readResult, request, selectedID, statusLabel, timecode,
-} from './assets/meetings.js'
+import { delivery, getStatus, listMeetings, processMeeting, readOriginal, readResult } from './assets/api.js'
+import { initialView, isBusy, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
 
 test('selection is addressable and defaults to the latest meeting on desktop', () => {
   const list = [{ meeting_id: 42 }, { meeting_id: 9 }]
@@ -31,9 +29,27 @@ test('list distinguishes the two processing operations', () => {
 
 test('server and network errors never appear as empty lists or raw responses', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 500 }))
-  await assert.rejects(request('/meetings'), /Сервер/)
+  await assert.rejects(listMeetings(), /Сервер/)
+  fetch.mock.mockImplementation(async () => Response.json({}))
+  await assert.rejects(listMeetings())
   fetch.mock.mockImplementation(async () => { throw new TypeError('private') })
-  await assert.rejects(request('/meetings'), /соединение/)
+  await assert.rejects(listMeetings(), /соединение/)
+})
+
+test('status and original belong to the selected meeting and audio loading is cancellable', async t => {
+  const { signal } = new AbortController()
+  const audio = new Uint8Array([0, 128, 255])
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/meetings/42/status') return Response.json({ meeting_id: 42 })
+    assert.equal(path, '/meetings/42/original')
+    assert.equal(options.signal, signal)
+    return new Response(audio)
+  })
+  assert.equal((await getStatus(42)).meeting_id, 42)
+  const recording = await readOriginal(42, signal)
+  assert.deepEqual(new Uint8Array(await recording.arrayBuffer()), audio)
+  fetch.mock.mockImplementation(async () => new Response('private', { status: 404 }))
+  await assert.rejects(readOriginal(42, signal), err => /запись/i.test(err.message) && !err.message.includes('private'))
 })
 
 test('upload keeps the original bytes and key after a lost response and a database outage', async t => {
@@ -68,7 +84,13 @@ test('upload explains local errors and server rejections', async t => {
   await assert.rejects(upload(), /номер встречи/)
 })
 
-test('open the summary when ready and format the audio timeline', () => {
+test('keep a completed transcript available after a summary failure', () => {
+  const meeting = { transcription: { state: 'transcribed' }, summary: { state: 'failed' }, state: 'failed' }
+  assert.equal(initialView(meeting), 'transcription')
+  assert.equal(statusLabel(meeting), 'Ошибка выжимки')
+})
+
+test('open the summary when started and format the audio timeline', () => {
   assert.equal(initialView({ summary: { state: 'not_started' } }), 'transcription')
   for (const state of ['summarized', 'processing', 'failed']) {
     assert.equal(initialView({ summary: { state } }), 'summary')

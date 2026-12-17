@@ -1,17 +1,28 @@
-import { serverMessage, timecode } from './meetings.js'
+import { originalURL, readOriginal } from './api.js'
+import { timecode } from './meetings.js'
 
 const audio = document.querySelector('audio')
 const button = document.querySelector('#playback')
 const seek = document.querySelector('#seek')
+const speed = document.querySelector('#speed')
 const download = document.querySelector('#download')
 const error = document.querySelector('#audio-error')
 const duration = document.querySelector('#duration')
 const position = document.querySelector('#position')
+let meetingID
 let loading
 
 function playbackState() {
   button.setAttribute('aria-label', audio.paused ? 'Воспроизвести запись' : 'Пауза')
   button.querySelector('use').setAttribute('href', audio.paused ? '#play' : '#pause')
+}
+
+function showPosition(seconds) {
+  seek.value = seconds
+  seek.style.setProperty('--played', 100 * seek.valueAsNumber / seek.max + '%')
+  position.textContent = timecode(seconds)
+  const label = seek.disabled ? position.textContent : position.textContent + ' из ' + duration.textContent
+  seek.setAttribute('aria-valuetext', label)
 }
 
 export function clearAudio() {
@@ -21,18 +32,19 @@ export function clearAudio() {
   if (audio.src) URL.revokeObjectURL(audio.src)
   audio.removeAttribute('src')
   audio.load()
-  position.textContent = '0:00'
   duration.textContent = '–:––'
-  seek.value = 0
   seek.disabled = true
+  seek.max = 1
+  showPosition(0)
   button.disabled = false
   playbackState()
 }
 
 export function setupPlayer(id) {
   clearAudio()
+  meetingID = id
   error.hidden = true
-  download.href = '/meetings/' + id + '/original'
+  download.href = originalURL(id)
 }
 
 function playbackFailed(message) {
@@ -46,20 +58,22 @@ button.onclick = async () => {
   error.hidden = true
   const controller = new AbortController()
   loading = controller
-  try {
-    if (!audio.src) {
-      button.disabled = true
-      button.setAttribute('aria-label', 'Загрузка записи')
-      duration.textContent = 'Загрузка…'
-      const response = await fetch(download.href, { signal: controller.signal, redirect: 'error' })
-      if (!response.ok) {
-        const message = await serverMessage(response)
-        if (!controller.signal.aborted) playbackFailed(message)
-        return
-      }
+  let file
+  if (!audio.src) {
+    button.disabled = true
+    button.setAttribute('aria-label', 'Загрузка записи')
+    duration.textContent = 'Загрузка…'
+    try {
       // Сервер не поддерживает Range. Для перемотки загружаем запись целиком.
-      const file = await response.blob()
-      if (controller.signal.aborted) return
+      file = await readOriginal(meetingID, controller.signal)
+    } catch (err) {
+      if (!controller.signal.aborted) playbackFailed(err.message)
+      return
+    }
+    if (controller.signal.aborted) return
+  }
+  try {
+    if (file) {
       // slice(0) убирает application/octet-stream, чтобы браузер сам определил формат.
       audio.src = URL.createObjectURL(file.slice(0))
       button.disabled = false
@@ -78,14 +92,19 @@ button.onclick = async () => {
 }
 audio.onplay = audio.onpause = playbackState
 audio.ondurationchange = () => {
-  if (!Number.isFinite(audio.duration)) return
+  if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
   seek.disabled = false
   seek.max = audio.duration
   duration.textContent = timecode(audio.duration)
+  showPosition(audio.currentTime)
 }
-audio.ontimeupdate = () => {
-  seek.value = audio.currentTime
-  position.textContent = timecode(audio.currentTime)
+audio.ontimeupdate = () => showPosition(audio.currentTime)
+seek.oninput = () => {
+  audio.currentTime = seek.valueAsNumber
+  showPosition(seek.valueAsNumber)
 }
-seek.oninput = () => { audio.currentTime = seek.valueAsNumber }
+speed.onchange = () => {
+  audio.defaultPlaybackRate = Number(speed.value)
+  audio.playbackRate = audio.defaultPlaybackRate
+}
 window.addEventListener('pagehide', clearAudio)
