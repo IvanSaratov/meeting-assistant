@@ -9,21 +9,16 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
-	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/exp/zapslog"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
-	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
 )
 
@@ -79,7 +74,11 @@ func run(
 		return fmt.Errorf("open PostgreSQL using DATABASE_URL: %w", err)
 	}
 	defer db.Close()
-	app, err := newApplication(db, cfg, get)
+	cfg.recordings.Files, err = newFileStore(db, get)
+	if err != nil {
+		return err
+	}
+	app, err := newApplication(db, cfg)
 	if err != nil {
 		return err
 	}
@@ -99,23 +98,10 @@ func run(
 	return app.serve(ctx, listener, cfg.http)
 }
 
-type application struct {
-	recordings           *meetings.RecordingService
-	failInterruptedTasks func(context.Context) error
-	worker               worker.Worker
-	cleanupTimeout       time.Duration
-	pollIntervals        ui.PollIntervals
-}
-
-func newApplication(db *sql.DB, cfg config, get func(string) string) (*application, error) {
-	files, err := newFileStore(db, get)
-	if err != nil {
-		return nil, err
-	}
+func newApplication(db *sql.DB, cfg config) (*application, error) {
 	store := postgres.NewMetadataStore(db)
 	cfg.recordings.Metadata = store
 	cfg.recordings.Queue = store
-	cfg.recordings.Files = files
 	recordings, err := meetings.NewRecordingService(cfg.recordings)
 	if err != nil {
 		return nil, err
@@ -125,81 +111,9 @@ func newApplication(db *sql.DB, cfg config, get func(string) string) (*applicati
 		return nil, err
 	}
 	return &application{
-		recordings: recordings, failInterruptedTasks: store.FailInterruptedTasks, worker: pool,
-		cleanupTimeout: cfg.cleanupTimeout, pollIntervals: cfg.pollIntervals,
+		handler:              handlers{recordings: recordings, pollIntervals: cfg.pollIntervals}.routes(),
+		worker:               pool,
+		failInterruptedTasks: store.FailInterruptedTasks,
+		cleanupTimeout:       cfg.cleanupTimeout,
 	}, nil
-}
-
-func (app *application) serve(ctx context.Context, listener net.Listener, cfg httpConfig) error {
-	// Сервер и воркер используют один пул БД. Перед его закрытием ждём обоих.
-	ctx, stop := context.WithCancel(ctx)
-	workerDone := make(chan error, 1)
-	go func() {
-		err := app.runWorker(ctx)
-		if err != nil && errors.Is(err, ctx.Err()) {
-			err = nil
-		}
-		stop()
-		workerDone <- err
-	}()
-
-	httpErr := serveHTTP(ctx, listener, handlers{recordings: app.recordings, pollIntervals: app.pollIntervals}, cfg)
-	stop()
-	workerErr := <-workerDone
-	if errors.Is(workerErr, worker.ErrShutdownTimeout) {
-		slog.Warn("worker shutdown timed out")
-		// Все обработчики вышли. В processing остались только прерванные задачи.
-		cleanup, cancel := context.WithTimeout(context.Background(), app.cleanupTimeout)
-		defer cancel()
-		if err := app.failInterruptedTasks(cleanup); err != nil {
-			return errors.Join(httpErr, errors.New("cannot mark interrupted tasks on shutdown"))
-		}
-	} else if workerErr != nil {
-		return errors.Join(httpErr, errors.New("background worker failed"))
-	}
-	return httpErr
-}
-
-func serveHTTP(ctx context.Context, listener net.Listener, h handlers, cfg httpConfig) error {
-	if ctx.Err() != nil {
-		return listener.Close()
-	}
-
-	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
-	var connections sync.WaitGroup
-	server := &http.Server{
-		Handler:           h.routes(),
-		ReadHeaderTimeout: cfg.headerTimeout,
-		BaseContext:       func(net.Listener) context.Context { return requests },
-		ConnState: func(_ net.Conn, state http.ConnState) {
-			switch state {
-			case http.StateNew:
-				connections.Add(1)
-			case http.StateClosed, http.StateHijacked:
-				connections.Done()
-			}
-		},
-	}
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- server.Serve(listener) }()
-
-	var err error
-	select {
-	case err = <-serveDone:
-	case <-ctx.Done():
-		slog.Info("server stopping")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
-		err = server.Shutdown(shutdownCtx)
-		cancel()
-		if serveErr := <-serveDone; !errors.Is(serveErr, http.ErrServerClosed) {
-			err = errors.Join(err, serveErr)
-		}
-	}
-	// После выхода из Serve обработчики ещё могут ждать данные от клиента или хранилища.
-	cancelRequests()
-	if err != nil {
-		err = errors.Join(err, server.Close())
-	}
-	connections.Wait()
-	return err
 }
