@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -55,7 +56,7 @@ func withMeetingID(handle func(http.ResponseWriter, *http.Request, int64)) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_meeting_id"})
+			writeJSON(w, http.StatusBadRequest, api.Error{Code: "invalid_meeting_id"})
 			return
 		}
 		handle(w, r, id)
@@ -108,5 +109,5 @@ func writeMeetingError(w http.ResponseWriter, err error, fields ...any) {
 	} else {
 		log.Warn("request rejected", "reason", code)
 	}
-	writeJSON(w, status, map[string]string{"error": code})
+	writeJSON(w, status, api.Error{Code: code})
 }

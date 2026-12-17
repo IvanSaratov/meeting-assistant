@@ -8,7 +8,25 @@ import (
 	"io"
 	"mime"
 	"net/http"
+
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 )
+
+type client struct {
+	url           string
+	json          bool
+	uploadRetries int
+	http          http.Client
+	out           io.Writer
+}
+
+type cliError struct {
+	Code    string `json:"error"`
+	Message string `json:"message"`
+	Key     string `json:"key,omitempty"`
+}
+
+func (e *cliError) Error() string { return e.Message }
 
 var invalidResponse = &cliError{Code: "invalid_response", Message: "Сервер вернул некорректный ответ."}
 
@@ -57,9 +75,7 @@ var serverMessages = map[string]string{
 }
 
 func serverError(resp *http.Response) *cliError {
-	var result struct {
-		Code string `json:"error"`
-	}
+	var result api.Error
 	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) == nil {
 		if message, ok := serverMessages[result.Code]; ok {
 			return &cliError{Code: result.Code, Message: message}

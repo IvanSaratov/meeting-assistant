@@ -4,10 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"unicode/utf8"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 	"github.com/urfave/cli/v3"
 )
+
+func (c *client) readText(ctx context.Context, cmd *cli.Command) error {
+	id, err := meetingID(cmd, 1)
+	if err != nil {
+		return err
+	}
+	path := "transcript"
+	if cmd.Name == "summary" {
+		path = "summary"
+	}
+	resp, err := c.request(ctx, "GET", fmt.Sprintf("/meetings/%d/%s", id, path))
+	if err != nil {
+		return err
+	}
+	if resp.mediaType != "text/plain" || len(resp.body) == 0 || !utf8.Valid(resp.body) {
+		return invalidResponse
+	}
+	return c.printText(string(resp.body))
+}
 
 func (c *client) process(ctx context.Context, cmd *cli.Command) error {
 	path := cmd.Name
@@ -29,8 +51,8 @@ func (c *client) process(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	var result struct {
-		TaskID int64  `json:"task_id"`
-		Text   string `json:"text"`
+		api.Task
+		api.TextResult
 	}
 	if json.Unmarshal(resp.body, &result) != nil {
 		return invalidResponse
@@ -40,7 +62,7 @@ func (c *client) process(ctx context.Context, cmd *cli.Command) error {
 			return invalidResponse
 		}
 		if c.json {
-			return json.NewEncoder(c.out).Encode(map[string]int64{"task_id": result.TaskID})
+			return json.NewEncoder(c.out).Encode(result.Task)
 		}
 		_, err = fmt.Fprintf(c.out, "ID задачи: %d\nПроверить состояние: meetings status %d\n", result.TaskID, id)
 		return err
@@ -49,4 +71,12 @@ func (c *client) process(ctx context.Context, cmd *cli.Command) error {
 		return invalidResponse
 	}
 	return c.printText(result.Text)
+}
+
+func (c *client) printText(text string) error {
+	if c.json {
+		return json.NewEncoder(c.out).Encode(api.TextResult{Text: text})
+	}
+	_, err := io.WriteString(c.out, text)
+	return err
 }

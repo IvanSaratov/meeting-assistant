@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -25,7 +26,7 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		slog.Info("recording uploaded", "meeting_id", id)
-		writeJSON(w, http.StatusOK, map[string]int64{"meeting_id": id})
+		writeJSON(w, http.StatusOK, api.Upload{ID: id})
 	case errors.Is(err, meetings.ErrRecordingEmpty):
 		http.Error(w, meetings.ErrRecordingEmpty.Error(), http.StatusBadRequest)
 	case errors.Is(err, meetings.ErrRecordingTooLarge):
@@ -40,24 +41,6 @@ func (h handlers) upload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-type operationResponse struct {
-	TaskID         int64                 `json:"task_id,omitempty"`
-	State          meetings.MeetingState `json:"state"`
-	StateChangedAt *time.Time            `json:"state_changed_at"`
-	ErrorMessage   string                `json:"error_message,omitempty"`
-}
-
-type meetingResponse struct {
-	MeetingID      int64                 `json:"meeting_id"`
-	State          meetings.MeetingState `json:"state"`
-	CreatedAt      time.Time             `json:"created_at"`
-	StateChangedAt *time.Time            `json:"state_changed_at"`
-	ErrorMessage   string                `json:"error_message,omitempty"`
-	Transcription  operationResponse     `json:"transcription"`
-	Summary        operationResponse     `json:"summary"`
-	Description    string                `json:"description,omitempty"`
-}
-
 func changedAt(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -65,13 +48,16 @@ func changedAt(t time.Time) *time.Time {
 	return &t
 }
 
-func statusResponse(s meetings.MeetingStatus) meetingResponse {
-	operation := func(op meetings.OperationStatus) operationResponse {
-		return operationResponse{TaskID: op.TaskID, State: op.State, StateChangedAt: changedAt(op.StateChangedAt), ErrorMessage: op.ErrorMessage}
+func statusResponse(s meetings.MeetingStatus) api.Meeting {
+	operation := func(op meetings.OperationStatus) api.Operation {
+		return api.Operation{
+			TaskID: op.TaskID, State: string(op.State),
+			ChangedAt: changedAt(op.StateChangedAt), Message: op.ErrorMessage,
+		}
 	}
-	return meetingResponse{
-		MeetingID: s.MeetingID, State: s.State, CreatedAt: s.CreatedAt,
-		StateChangedAt: changedAt(s.StateChangedAt), ErrorMessage: s.ErrorMessage,
+	return api.Meeting{
+		ID: s.MeetingID, CreatedAt: s.CreatedAt,
+		Operation:     api.Operation{State: string(s.State), ChangedAt: changedAt(s.StateChangedAt), Message: s.ErrorMessage},
 		Transcription: operation(s.Transcription), Summary: operation(s.Summary),
 	}
 }
@@ -82,7 +68,7 @@ func (h handlers) list(w http.ResponseWriter, r *http.Request) {
 		writeMeetingError(w, err, "action", "list")
 		return
 	}
-	response := make([]meetingResponse, len(items))
+	response := make([]api.Meeting, len(items))
 	for i, item := range items {
 		response[i] = statusResponse(item.MeetingStatus)
 		response[i].Description = item.Description
@@ -125,9 +111,9 @@ func (h handlers) command(op worker.Operation, retry bool) http.HandlerFunc {
 			writeMeetingError(w, err, "action", "command", "meeting_id", id, "operation", op, "retry", retry)
 		case result.TaskID != 0:
 			slog.Info("command accepted", "meeting_id", id, "operation", op, "retry", retry, "task_id", result.TaskID)
-			writeJSON(w, http.StatusAccepted, map[string]int64{"task_id": result.TaskID})
+			writeJSON(w, http.StatusAccepted, api.Task{TaskID: result.TaskID})
 		default:
-			writeJSON(w, http.StatusOK, map[string]string{"text": result.Text})
+			writeJSON(w, http.StatusOK, api.TextResult{Text: result.Text})
 		}
 	})
 }

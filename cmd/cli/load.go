@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 	"github.com/google/uuid"
 	"github.com/urfave/cli/v3"
 )
@@ -65,7 +66,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 			return failure
 		}
 		var result struct {
-			ID  int64  `json:"meeting_id"`
+			api.Upload
 			Key string `json:"key"`
 		}
 		if json.Unmarshal(resp.body, &result) != nil || result.ID <= 0 {

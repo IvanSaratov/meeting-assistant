@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/urfave/cli/v3"
@@ -19,26 +19,6 @@ func main() {
 	code := run(ctx, os.Args, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
-}
-
-type client struct {
-	url           string
-	json          bool
-	uploadRetries int
-	http          http.Client
-	out           io.Writer
-}
-
-type cliError struct {
-	Code    string `json:"error"`
-	Message string `json:"message"`
-	Key     string `json:"key,omitempty"`
-}
-
-func (e *cliError) Error() string { return e.Message }
-
-func usage(message string) error {
-	return &cliError{Code: "usage", Message: message}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -92,4 +72,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 1
+}
+
+func usage(message string) error {
+	return &cliError{Code: "usage", Message: message}
+}
+
+func meetingID(cmd *cli.Command, count int) (int64, error) {
+	id, err := strconv.ParseInt(cmd.Args().First(), 10, 64)
+	if cmd.NArg() != count || err != nil || id <= 0 {
+		return 0, usage("Использование — meetings " + cmd.Name + " " + cmd.ArgsUsage + ". ID должен быть положительным целым числом.")
+	}
+	return id, nil
 }

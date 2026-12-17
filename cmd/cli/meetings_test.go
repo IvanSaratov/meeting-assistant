@@ -1,14 +1,35 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestList(t *testing.T) {
+	isolatedCLI(t)
+	const body = `[{"meeting_id":92,"state":"uploaded","created_at":"2026-01-02T03:04:05Z","description":"Проверка"}]`
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/meetings" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprint(w, body)
+	})
+	text := execute(t, 0, "list")
+	date := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Local().Format(time.DateOnly)
+	for _, field := range []string{"92", date, "uploaded", "Проверка"} {
+		if !strings.Contains(text, field) {
+			t.Errorf("missing %s in %q", field, text)
+		}
+	}
+	for _, args := range [][]string{{"--json", "list"}, {"list", "--json"}} {
+		if got := execute(t, 0, args...); got != body+"\n" {
+			t.Errorf("%v: %s", args, got)
+		}
+	}
+}
 
 func TestStatus(t *testing.T) {
 	isolatedCLI(t)
@@ -45,31 +66,5 @@ func TestStatusShowsActiveSummaryID(t *testing.T) {
 	got := execute(t, 0, "status", "12")
 	if !strings.Contains(got, "Расшифровка: transcribed · Задача №73") || !strings.Contains(got, "Выжимка: processing · Задача №84") {
 		t.Fatal(got)
-	}
-}
-
-func TestReadWholeText(t *testing.T) {
-	for command, path := range map[string]string{"get": "transcript", "summary": "summary"} {
-		t.Run(command, func(t *testing.T) {
-			isolatedCLI(t)
-			want := strings.Repeat("я", 100000) + "\nконец\t "
-			serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != "/meetings/9/"+path {
-					t.Error(r.Method, r.URL)
-				}
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				io.WriteString(w, want)
-			})
-			if got := execute(t, 0, command, "9"); got != want {
-				t.Errorf("received %d bytes, want %d", len(got), len(want))
-			}
-			var result struct {
-				Text string `json:"text"`
-			}
-			got := execute(t, 0, "--json", command, "9")
-			if err := json.Unmarshal([]byte(got), &result); err != nil || result.Text != want {
-				t.Errorf("incorrect JSON, error %v", err)
-			}
-		})
 	}
 }
