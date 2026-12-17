@@ -1,29 +1,44 @@
 # GigaAM
 
-Для локального распознавания [GigaAM v4 RNN-T](https://github.com/salute-developers/GigaAM#model-inference) (`v4_rnnt`).
+[GigaAM](https://github.com/salute-developers/GigaAM) распознаёт речь локально. По умолчанию используется модель v4 RNN-T (`v4_rnnt`). Для длинных записей GigaAM сам выделяет фрагменты речи и объединяет их в одну расшифровку.
 
-**Плюсы.** Модель распознаёт русскую и английскую речь и расставляет знаки препинания. Для длинных записей библиотека сама выделяет фрагменты речи.
+## Установка без Docker на Mac с Apple Silicon
 
-**Минусы.** Для запуска из Go нужны отдельное окружение с Python и PyTorch, а также FFmpeg.
-
-## Запуск
-
-Помести [скрипт transcribe](transcribe) рядом с каталогом `env`, где установлен [GigaAM с PyTorch](https://github.com/salute-developers/GigaAM#setup). В `GIGAAM_BINARY` укажи путь к исполняемому скрипту.
+Потребуются `uv`, Git и FFmpeg. Выполните команды из корня проекта. Они создадут каталог `~/meeting-asr/gigaam` для скрипта и его окружения.
 
 ```sh
-./transcribe - < meeting.wav
+(
+  set -e
+  dir="$HOME/meeting-asr/gigaam"
+  mkdir -p "$HOME/meeting-asr"
+  mkdir -m 700 "$dir"
+  uv venv --python 3.12 "$dir/env"
+  uv pip install --python "$dir/env/bin/python" torch==2.15.0 torchaudio==2.11.1 \
+    'gigaam[torch] @ git+https://github.com/salute-developers/GigaAM.git@323ca6982c2238f9a7dd728e769dce09e1bcb908'
+  install -m 700 meetings/speech/gigaam/transcribe "$dir/transcribe"
+)
 ```
 
-Для ручного запуска можно передать путь к записи и устройство, например `./transcribe meeting.wav cpu`. Следом можно указать модель и каталог кэша.
+Если окружение уже установлено, достаточно обновить [скрипт transcribe](transcribe). Он ищет `env/bin/python` рядом с собой.
 
 ```sh
-./transcribe meeting.wav auto v4_ctc "$HOME/asr-cache"
+install -m 700 meetings/speech/gigaam/transcribe "$HOME/meeting-asr/gigaam/transcribe"
 ```
 
-| Настройка сервера | Поле клиента Go | Значение |
-|---|---|---|
-| `GIGAAM_DEVICE` | `Device` | `auto` выбирает MPS, если он доступен, иначе CPU. Можно задать `mps` или `cpu` вручную. |
-| `GIGAAM_MODEL` | `Model` | Имя модели распознавания речи. По умолчанию `v4_rnnt`. |
-| `GIGAAM_CACHE_DIR` | `CacheDir` | По умолчанию `.cache` рядом со скриптом. Модель и детектор речи сохраняются в подкаталоге `gigaam`. |
+## Проверка распознавания
 
-Перед сменой модели или каталога кэша обнови установленную копию `transcribe`. Для кэша выбери каталог, в который другие пользователи не могут записывать файлы. Для первого запуска с пустым кэшем нужен интернет.
+Сервер передаёт запись скрипту через стандартный ввод. Чтобы проверить распознавание на [примере встречи](../../../examples/demo-meeting.mp3), выполните команду из корня проекта.
+
+```sh
+"$HOME/meeting-asr/gigaam/transcribe" - < examples/demo-meeting.mp3
+```
+
+При первом запуске нужен интернет. Скрипт скачает модель и детектор речи в `~/meeting-asr/gigaam/.cache/gigaam`. Готовая расшифровка появится в терминале.
+
+При ручном запуске вместо `-` можно указать путь к файлу. Следом можно передать устройство, имя модели и каталог кэша. В этом примере запись обрабатывается на CPU.
+
+```sh
+"$HOME/meeting-asr/gigaam/transcribe" examples/demo-meeting.mp3 cpu
+```
+
+Если скрипт читает M4A по пути к файлу, но не может распознать ту же запись через стандартный ввод, [перенесите служебные данные в начало файла](../../../infra/README.md#записи-m4a).
