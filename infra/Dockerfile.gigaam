@@ -24,4 +24,3 @@ RUN mkdir -p /var/lib/meetings && chown 65532:65532 /var/lib/meetings
 COPY --from=build /out/ /usr/local/bin/
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/httpapi"]
-CMD ["--gigaam-binary=/opt/gigaam/transcribe", "--gigaam-cache-dir=/opt/gigaam/.cache", "--gigaam-model=v4_rnnt", "--gigaam-device=cpu"]

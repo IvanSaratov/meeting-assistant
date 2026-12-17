@@ -31,7 +31,7 @@ func testListener(t *testing.T, addr string) net.Listener {
 }
 
 func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_BYTES": "3"}
+	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_MB": "1"}
 	get := func(name string) string { return env[name] }
 	cfg, err := loadConfig(get)
 	if err != nil {
@@ -71,7 +71,7 @@ func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
 		t.Fatalf("GET /health: status=%d body=%q err=%v", resp.StatusCode, body, err)
 	}
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/meetings", strings.NewReader("four"))
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/meetings", strings.NewReader(strings.Repeat("x", 1<<20+1)))
 	if err != nil {
 		t.Fatal(err)
 	}

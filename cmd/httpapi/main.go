@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,10 +22,16 @@ import (
 )
 
 func main() {
-	get, err := readSettings(os.Args[1:], ".env", os.Stdout)
-	if errors.Is(err, flag.ErrHelp) {
-		return
+	if len(os.Args) > 1 {
+		const help = "Запуск httpapi без аргументов. Задайте DATABASE_URL и другие настройки в окружении или .env. Пример в .env.example."
+		if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h") {
+			fmt.Println(help)
+			return
+		}
+		fmt.Fprintln(os.Stderr, help)
+		os.Exit(2)
 	}
+	get, err := readEnv(".env")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

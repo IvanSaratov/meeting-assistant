@@ -24,4 +24,3 @@ ENTRYPOINT ["/usr/local/bin/httpapi"]
 
 FROM httpapi AS whispercpp
 COPY --from=whisper-build /src/build/bin/whisper-cli /src/ggml-large-v3-turbo.bin /opt/whisper/
-CMD ["--whisper-binary=/opt/whisper/whisper-cli", "--whisper-model=/opt/whisper/ggml-large-v3-turbo.bin"]

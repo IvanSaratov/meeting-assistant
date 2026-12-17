@@ -1,9 +1,9 @@
 package main
 
 import (
-	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +19,8 @@ func TestReadEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("GIGACHAT_AUTHORIZATION_KEY", "")
-	t.Setenv("HTTP_CONFIG", "")
-	get, err := readSettings(nil, path, io.Discard)
+	t.Setenv("HTTP_CONFIG", "missing.json")
+	get, err := readEnv(path)
 	if err != nil || get("HTTP_ADDR") != ":9090" {
 		t.Fatal("expected environment-only startup")
 	}
@@ -28,7 +28,7 @@ func TestReadEnv(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	get, err = readSettings(nil, path, io.Discard)
+	get, err = readEnv(path)
 	if err != nil || get("HTTP_ADDR") != ":9090" || get("GIGACHAT_AUTHORIZATION_KEY") != "" ||
 		get("LOCAL_TEST_SETTING") != "value $1" {
 		t.Fatal("environment must override file settings, including explicitly empty values")
@@ -39,7 +39,7 @@ func TestReadEnv(t *testing.T) {
 	if err := os.WriteFile(path, []byte("INVALID! private\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSettings(nil, path, io.Discard); err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "private") {
+	if _, err := readEnv(path); err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "private") {
 		t.Fatal("expected a safe .env parse error")
 	}
 }
@@ -55,9 +55,16 @@ func TestConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.http.addr != "127.0.0.1:8080" || cfg.http.headerTimeout != 5*time.Second || cfg.http.shutdownTimeout != 5*time.Second ||
-		cfg.worker.ShutdownTimeout != 5*time.Second ||
+		cfg.worker.ShutdownTimeout != 5*time.Second || cfg.cleanupTimeout != time.Second ||
 		cfg.database.DSN != "host=test" || cfg.recordings.Speech != nil || cfg.recordings.LLM != nil {
 		t.Fatal("unexpected defaults")
+	}
+}
+
+func TestLegacyRecordingLimitIgnored(t *testing.T) {
+	values := map[string]string{"DATABASE_URL": "host=test", "RECORDING_MAX_BYTES": "private"}
+	if _, err := loadConfig(func(name string) string { return values[name] }); err != nil {
+		t.Fatalf("unexpected error for retired setting: %v", err)
 	}
 }
 
@@ -67,7 +74,7 @@ func TestConfigOverrides(t *testing.T) {
 		"DATABASE_MAX_OPEN_CONNS": "7", "DATABASE_CONNECT_TIMEOUT": "8s",
 		"WORKER_CONCURRENCY": "2", "WORKER_POLL_INTERVAL": "250ms", "WORKER_SHUTDOWN_TIMEOUT": "20s",
 		"HTTP_ADDR": ":9091", "HTTP_READ_HEADER_TIMEOUT": "4s", "HTTP_SHUTDOWN_TIMEOUT": "12s",
-		"RECORDING_MAX_BYTES": "4096", "RECORDING_TEMP_DIR": t.TempDir(),
+		"RECORDING_MAX_MB": "3", "RECORDING_TEMP_DIR": t.TempDir(),
 		"SPEECH_TIMEOUT": "32m", "LLM_TIMEOUT": "45s",
 		"SPEECH_PROVIDER": "test", "LLM_PROVIDER": "test",
 	}
@@ -84,9 +91,20 @@ func TestConfigOverrides(t *testing.T) {
 		t.Fatal("worker settings ignored")
 	}
 	r := cfg.recordings
-	if r.MaxBytes != 4096 || r.TempDir != env["RECORDING_TEMP_DIR"] || r.SpeechTimeout != 32*time.Minute ||
+	if r.MaxBytes != 3<<20 || r.TempDir != env["RECORDING_TEMP_DIR"] || r.SpeechTimeout != 32*time.Minute ||
 		r.LLMTimeout != 45*time.Second || r.Speech != (speech.TestClient{}) || r.LLM != (llm.TestClient{}) {
 		t.Fatal("recording settings ignored")
+	}
+}
+
+func TestLargeDescriptionLength(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("value does not fit in an int")
+	}
+	values := map[string]string{"DATABASE_URL": "host=test", "MEETING_DESCRIPTION_LENGTH": "2147483648"}
+	cfg, err := loadConfig(func(name string) string { return values[name] })
+	if err != nil || int64(cfg.recordings.DescriptionLength) != 1<<31 {
+		t.Fatalf("unexpected description length %d, error %v", cfg.recordings.DescriptionLength, err)
 	}
 }
 
@@ -112,6 +130,7 @@ func TestProviderConfig(t *testing.T) {
 	env["GIGAAM_CACHE_DIR"] = "cache"
 	env["LLM_PROVIDER"] = "off"
 	env["GIGACHAT_ROOT_CA_PEM"] = "invalid"
+	env["GIGACHAT_TEMPERATURE"] = "invalid"
 	cfg, err = loadConfig(get)
 	want := gigaam.Client{Binary: "transcribe", Model: "v4_ctc", Device: "cpu", CacheDir: "cache"}
 	if err != nil || cfg.recordings.Speech != want || cfg.recordings.LLM != nil {
@@ -132,7 +151,7 @@ func TestConfigErrorsHideValues(t *testing.T) {
 		{"WORKER_SHUTDOWN_TIMEOUT", "0s"}, {"WORKER_SHUTDOWN_TIMEOUT", "-1s"}, {"WORKER_SHUTDOWN_TIMEOUT", "private"},
 		{"HTTP_READ_HEADER_TIMEOUT", "private"}, {"HTTP_SHUTDOWN_TIMEOUT", "0s"},
 		{"RECORDING_MAX_MB", "-1"}, {"RECORDING_MAX_MB", "8796093022208"}, {"RECORDING_MAX_MB", "private"},
-		{"RECORDING_MAX_BYTES", "-1"}, {"MEETING_DESCRIPTION_LENGTH", "0"},
+		{"MEETING_DESCRIPTION_LENGTH", "0"},
 		{"WORKER_CLEANUP_TIMEOUT", "-1s"}, {"UI_LIST_POLL_INTERVAL", "1h1d"}, {"UI_STATUS_POLL_INTERVAL", "1ns"},
 		{"UI_LIST_POLL_INTERVAL", "999h"},
 		{"RECORDING_TEMP_DIR", filepath.Join(t.TempDir(), "private")},

@@ -1,199 +1,89 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"io/fs"
-	"net/url"
 	"os"
+	"reflect"
 	"strconv"
-	"strings"
+	"time"
 
+	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
 )
 
-// Только эти настройки доступны через JSON и флаги. Ключи и пароли
-// читаем из окружения и .env, не экспортируя содержимое файла.
-var serverOptions = map[string]string{
-	"http_addr":                  "Адрес HTTP-сервера",
-	"http_read_header_timeout":   "Время чтения заголовков запроса",
-	"http_shutdown_timeout":      "Время на остановку HTTP-сервера",
-	"log_level":                  "Уровень журнала (debug, info, warn, error)",
-	"database_url":               "URL PostgreSQL без пароля",
-	"database_connect_timeout":   "Время подключения к PostgreSQL",
-	"database_max_open_conns":    "Максимум открытых соединений с PostgreSQL",
-	"recording_max_mb":           "Максимальный размер записи в МиБ",
-	"recording_temp_dir":         "Каталог временных файлов",
-	"meeting_description_length": "Длина описания встречи в списке в символах",
-	"worker_concurrency":         "Максимум одновременных задач",
-	"worker_poll_interval":       "Пауза между проверками пустой очереди",
-	"worker_shutdown_timeout":    "Время на завершение активных задач",
-	"worker_cleanup_timeout":     "Время на отметку прерванных задач при остановке",
-	"file_store":                 "Хранилище файлов (postgres, disk, s3)",
-	"file_store_dir":             "Каталог для файлов на диске",
-	"s3_bucket":                  "Бакет S3",
-	"s3_region":                  "Регион S3",
-	"s3_endpoint":                "Адрес сервиса S3",
-	"s3_use_path_style":          "Указывать бакет в пути запроса S3",
-	"speech_provider":            "Распознавание (off, test, whispercpp, gigaam)",
-	"speech_timeout":             "Время на чтение и распознавание записи",
-	"whisper_binary":             "Путь к whisper-cli",
-	"whisper_model":              "Путь к модели Whisper",
-	"whisper_language":           "Язык записи для Whisper",
-	"gigaam_binary":              "Путь к скрипту transcribe",
-	"gigaam_model":               "Модель GigaAM",
-	"gigaam_device":              "Устройство GigaAM (auto, cpu, mps)",
-	"gigaam_cache_dir":           "Каталог кэша GigaAM",
-	"llm_provider":               "Подготовка выжимки (off, test, gigachat)",
-	"llm_timeout":                "Общее время на чтение расшифровки и выжимку",
-	"gigachat_model":             "Модель GigaChat",
-	"gigachat_scope":             "Область доступа ключа GigaChat",
-	"gigachat_temperature":       "Температура GigaChat от 0 до 2",
-	"gigachat_part_bytes":        "Размер фрагмента расшифровки в байтах",
-	"gigachat_root_ca_pem":       "Корневые сертификаты GigaChat в PEM",
-	"ui_status_poll_interval":    "Интервал обновления статуса открытой встречи",
-	"ui_list_poll_interval":      "Интервал обновления списка встреч",
-}
-
-type settings map[string]string
-
-func (s settings) lookup(name string) (string, bool) {
-	v, ok := s[name]
-	return v, ok
-}
-
-func parseFlags(args []string, help io.Writer) (settings, error) {
-	flags := flag.NewFlagSet("httpapi", flag.ContinueOnError)
-	// Стандартный разбор флагов может напечатать значение вместе с ошибкой.
-	flags.SetOutput(io.Discard)
-	flags.String("config", "", "Файл настроек сервера в JSON (HTTP_CONFIG)")
-	for key, usage := range serverOptions {
-		name := strings.ReplaceAll(key, "_", "-")
-		if key == "s3_use_path_style" {
-			flags.Bool(name, false, usage)
-		} else {
-			flags.String(name, "", usage)
-		}
-	}
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		if errors.Is(err, flag.ErrHelp) {
-			flags.SetOutput(help)
-			fmt.Fprintln(help, "Запуск httpapi [флаги]. Время указывайте с единицами, например 5s, 4m или 1h.")
-			flags.PrintDefaults()
-			return nil, flag.ErrHelp
-		}
-		return nil, errors.New("проверьте аргументы запуска httpapi, список флагов доступен по --help")
-	}
-
-	overrides := make(settings)
-	flags.Visit(func(f *flag.Flag) {
-		name := strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
-		if f.Name == "config" {
-			name = "HTTP_CONFIG"
-		}
-		overrides[name] = f.Value.String()
-	})
-	return overrides, nil
-}
-
-func readSettings(args []string, envPath string, help io.Writer) (func(string) string, error) {
-	overrides, err := parseFlags(args, help)
-	if err != nil {
-		return nil, err
-	}
-	file, err := godotenv.Read(envPath)
+func readEnv(path string) (func(string) string, error) {
+	file, err := godotenv.Read(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, errors.New("не удалось прочитать или разобрать .env")
 	}
-	sources := []func(string) (string, bool){overrides.lookup, os.LookupEnv, settings(file).lookup}
-	var defaults map[string]string
-	get := func(name string) string {
-		for _, lookup := range sources {
-			if value, ok := lookup(name); ok {
-				return value
-			}
+	return func(name string) string {
+		if value, ok := os.LookupEnv(name); ok {
+			return value
 		}
-		return defaults[name]
-	}
-	if path := get("HTTP_CONFIG"); path != "" {
-		defaults, err = readJSONSettings(path)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if !publicDatabaseURL(overrides["DATABASE_URL"]) || !publicDatabaseURL(defaults["DATABASE_URL"]) {
-		return nil, errors.New("укажите URL PostgreSQL без пароля, пароль задайте в PGPASSWORD")
-	}
-	// Лимит в байтах и в МиБ — одна настройка. Берём её из первого
-	// источника, где она задана. Внутри источника предпочитаем МиБ.
-	for _, lookup := range sources {
-		if _, ok := lookup("RECORDING_MAX_MB"); ok {
-			overrides["RECORDING_MAX_BYTES"] = ""
-			break
-		}
-		if _, ok := lookup("RECORDING_MAX_BYTES"); ok {
-			overrides["RECORDING_MAX_MB"] = ""
-			break
-		}
-	}
-	return get, nil
+		return file[name]
+	}, nil
 }
 
-func readJSONSettings(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
+type serverSettings struct {
+	Addr              string        `env:"HTTP_ADDR" envDefault:"127.0.0.1:8080"`
+	HeaderTimeout     time.Duration `env:"HTTP_READ_HEADER_TIMEOUT" envDefault:"5s"`
+	ShutdownTimeout   time.Duration `env:"HTTP_SHUTDOWN_TIMEOUT" envDefault:"5s"`
+	ConnectTimeout    time.Duration `env:"DATABASE_CONNECT_TIMEOUT" envDefault:"5s"`
+	MaxOpenConns      int           `env:"DATABASE_MAX_OPEN_CONNS" envDefault:"10"`
+	RecordingMB       int64         `env:"RECORDING_MAX_MB" envDefault:"256"`
+	DescriptionLength int           `env:"MEETING_DESCRIPTION_LENGTH" envDefault:"160"`
+	Concurrency       int           `env:"WORKER_CONCURRENCY" envDefault:"1"`
+	PollInterval      time.Duration `env:"WORKER_POLL_INTERVAL" envDefault:"1s"`
+	WorkerShutdown    time.Duration `env:"WORKER_SHUTDOWN_TIMEOUT" envDefault:"5s"`
+	CleanupTimeout    time.Duration `env:"WORKER_CLEANUP_TIMEOUT" envDefault:"1s"`
+	SpeechTimeout     time.Duration `env:"SPEECH_TIMEOUT" envDefault:"30m"`
+	LLMTimeout        time.Duration `env:"LLM_TIMEOUT" envDefault:"2m"`
+	StatusPoll        time.Duration `env:"UI_STATUS_POLL_INTERVAL" envDefault:"1500ms"`
+	ListPoll          time.Duration `env:"UI_LIST_POLL_INTERVAL" envDefault:"4s"`
+}
+
+func parseSettings(get func(string) string, dst any) error {
+	fields, err := env.GetFieldParams(dst)
 	if err != nil {
-		return nil, errors.New("не удалось прочитать файл настроек сервера, проверьте --config")
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil || fields == nil {
-		return nil, errors.New("в файле настроек сервера ожидается объект JSON")
+		return err
 	}
 	values := make(map[string]string, len(fields))
-	for key, raw := range fields {
-		if _, ok := serverOptions[key]; !ok {
-			return nil, errors.New("в настройках сервера есть неизвестное поле JSON, проверьте json.example")
-		}
-		name := strings.ToUpper(key)
-		var value string
-		switch key {
-		case "s3_use_path_style":
-			var b bool
-			err = json.Unmarshal(raw, &b)
-			value = strconv.FormatBool(b)
-		case "database_max_open_conns", "worker_concurrency", "recording_max_mb", "meeting_description_length",
-			"gigachat_part_bytes", "gigachat_temperature":
-			var n json.Number
-			err = json.Unmarshal(raw, &n)
-			value = n.String()
-		default:
-			err = json.Unmarshal(raw, &value)
-		}
-		if err != nil || string(raw) == "null" {
-			return nil, fmt.Errorf("некорректный тип значения %s в JSON", name)
-		}
-		values[name] = value
+	for _, field := range fields {
+		values[field.Key] = get(field.Key)
 	}
-	return values, nil
+	err = env.ParseWithOptions(dst, env.Options{
+		Environment: values,
+		FuncMap: map[reflect.Type]env.ParserFunc{
+			reflect.TypeFor[int]():           positive(strconv.Atoi),
+			reflect.TypeFor[time.Duration](): positive(time.ParseDuration),
+		},
+	})
+	// Встроенные парсеры могут включить исходное значение в ошибку.
+	if parse, ok := errors.AsType[env.ParseError](err); ok {
+		field, _ := reflect.TypeOf(dst).Elem().FieldByName(parse.Name)
+		name := field.Tag.Get("env")
+		switch parse.Type {
+		case reflect.TypeFor[int]():
+			return fmt.Errorf("для %s укажите положительное целое число", name)
+		case reflect.TypeFor[time.Duration]():
+			return fmt.Errorf("для %s укажите положительную длительность, например 5s", name)
+		}
+		return fmt.Errorf("проверьте значение %s", name)
+	}
+	if err != nil {
+		return errors.New("не удалось разобрать настройки сервера")
+	}
+	return nil
 }
 
-func publicDatabaseURL(value string) bool {
-	if value == "" {
-		return true
-	}
-	u, err := url.Parse(value)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Opaque != "" {
-		return false
-	}
-	if _, ok := u.User.Password(); ok {
-		return false
-	}
-	for key := range u.Query() {
-		if strings.Contains(strings.ToLower(key), "password") || strings.EqualFold(key, "passfile") {
-			return false
+func positive[T int | time.Duration](parse func(string) (T, error)) env.ParserFunc {
+	return func(value string) (any, error) {
+		n, err := parse(value)
+		if err != nil || n <= 0 {
+			return nil, strconv.ErrRange
 		}
+		return n, nil
 	}
-	return true
 }

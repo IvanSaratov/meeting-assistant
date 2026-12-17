@@ -36,13 +36,17 @@ services:
       - ./gigachat.env
     environment:
       HTTP_ADDR: :8080
-      HTTP_CONFIG: /server.json
       DATABASE_URL: *database
       PGPASSWORD: *password
       FILE_STORE_DIR: /var/lib/meetings
       SPEECH_PROVIDER: ${SPEECH_PROVIDER:-gigaam}
-    configs:
-      - server.json
+      # Локальные пути из .env внутри образов недоступны.
+      GIGAAM_BINARY: /opt/gigaam/transcribe
+      GIGAAM_CACHE_DIR: /opt/gigaam/.cache
+      GIGAAM_MODEL: v4_rnnt
+      GIGAAM_DEVICE: cpu
+      WHISPER_BINARY: /opt/whisper/whisper-cli
+      WHISPER_MODEL: /opt/whisper/ggml-large-v3-turbo.bin
     volumes:
       - meeting-files:/var/lib/meetings
     ports:
@@ -50,10 +54,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-
-configs:
-  server.json:
-    file: ../${HTTP_CONFIG:-json.example}
 
 volumes:
   postgres-data:
