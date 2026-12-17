@@ -95,6 +95,9 @@ func runChat(t *testing.T, cfg Config, text string, steps ...chatStep) (string, 
 		if !slices.Equal(body.Messages, want) {
 			t.Fatalf("unexpected messages for input %.30q", step.input)
 		}
+		if step.reply.StatusCode == http.StatusUnauthorized && len(steps) > 0 {
+			authorized = false
+		}
 		return step.reply, nil
 	})
 	got, err := client.Summarize(t.Context(), text)

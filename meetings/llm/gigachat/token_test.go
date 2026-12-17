@@ -158,23 +158,50 @@ func TestRejectedToken(t *testing.T) {
 			}
 			return chatAnswer("Итог"), nil
 		})
-		summarize := func(want error) {
-			if _, err := c.Summarize(t.Context(), "text"); err != want {
-				t.Errorf("got %v, want %v", err, want)
+		summarize := func() {
+			if got, err := c.Summarize(t.Context(), "text"); err != nil || got != "Итог" {
+				t.Errorf("expected a summary after token refresh, got error %v", err)
 			}
 		}
-		go summarize(llm.ErrAccessDenied)
+		go summarize()
 		synctest.Wait()
-		summarize(llm.ErrAccessDenied)
-		summarize(nil)
+		summarize()
 		// Запоздалый 401 от первого запроса не должен сбросить второй токен.
 		close(release)
 		synctest.Wait()
-		summarize(nil)
+		summarize()
 		if calls != 2 {
 			t.Fatalf("got %d OAuth requests, want 2", calls)
 		}
 	})
+}
+
+func TestRejectedTokenRetryLimit(t *testing.T) {
+	got, err := runChat(t, Config{}, "text",
+		chatStep{prompt, "text", response(401, "private")},
+		chatStep{prompt, "text", response(401, "private")},
+	)
+	if got != "" || err != llm.ErrAccessDenied {
+		t.Fatalf("expected access denied after two attempts, got %v", err)
+	}
+}
+
+func TestCanceledAfterTokenRejection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+		if ctx.Err() != nil {
+			t.Fatal("sent a request after cancellation")
+		}
+		if r.URL.String() == tokenURL {
+			return tokenResponse("old", time.Hour), nil
+		}
+		cancel()
+		return response(401, "private"), nil
+	})
+	if _, err := c.Summarize(ctx, "text"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
 }
 
 func TestTokenWithoutExpiry(t *testing.T) {

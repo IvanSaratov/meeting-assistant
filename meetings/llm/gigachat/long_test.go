@@ -46,6 +46,20 @@ func TestLongTranscript(t *testing.T) {
 	}
 }
 
+func TestRetryRejectedTranscriptPart(t *testing.T) {
+	first := strings.Repeat("a", 1024)
+	second := strings.Repeat("b", 1024)
+	got, err := runChat(t, Config{PartBytes: 1024}, first+second,
+		chatStep{notesPrompt, first, chatAnswer("А")},
+		chatStep{notesPrompt, second, response(401, "private")},
+		chatStep{notesPrompt, second, chatAnswer("Б")},
+		chatStep{mergePrompt, "А\n\nБ", chatAnswer("Итог")},
+	)
+	if err != nil || got != "Итог" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestConfiguredTranscriptLimit(t *testing.T) {
 	cfg := Config{Scope: "GIGACHAT_API_B2B", Temperature: 0.3, PartBytes: 1024}
 	// Середина текста попадает внутрь четырёхбайтового символа.

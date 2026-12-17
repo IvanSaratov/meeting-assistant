@@ -28,6 +28,7 @@ var (
 	ErrInvalidScope       = errors.New("invalid GigaChat scope")
 	ErrInvalidTemperature = errors.New("GigaChat temperature must be between 0 and 2")
 	ErrInvalidPartBytes   = errors.New("GigaChat part size must be at least 1024 bytes")
+	errTokenRejected      = errors.New("GigaChat rejected the access token")
 )
 
 // Config задаёт параметры доступа к GigaChat и формирования выжимки.
@@ -145,8 +146,7 @@ func (c *Client) Summarize(ctx context.Context, transcript string) (string, erro
 }
 
 func (c *Client) complete(ctx context.Context, instruction, text string) (string, error) {
-	token, err := c.accessToken(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	body, err := json.Marshal(struct {
@@ -164,19 +164,13 @@ func (c *Client) complete(ctx context.Context, instruction, text string) (string
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
 	var result struct {
 		Choices []struct {
 			FinishReason string  `json:"finish_reason"`
 			Message      message `json:"message"`
 		} `json:"choices"`
 	}
-	if err := c.do(req, &result); err != nil {
+	if err := c.sendChat(ctx, body, &result); err != nil {
 		return "", err
 	}
 	if len(result.Choices) == 0 || result.Choices[0].FinishReason != "stop" {
@@ -188,6 +182,25 @@ func (c *Client) complete(ctx context.Context, instruction, text string) (string
 		return "", llm.ErrInvalidResponse
 	}
 	return summary, nil
+}
+
+func (c *Client) sendChat(ctx context.Context, body []byte, result any) error {
+	for range 2 {
+		token, err := c.accessToken(ctx)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		if err := c.do(req, result); err != errTokenRejected {
+			return err
+		}
+	}
+	return llm.ErrAccessDenied
 }
 
 func (c *Client) do(req *http.Request, result any) error {
@@ -206,6 +219,7 @@ func (c *Client) do(req *http.Request, result any) error {
 	case http.StatusUnauthorized:
 		if value, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); ok {
 			c.discardToken(value)
+			return errTokenRejected
 		}
 		return llm.ErrAccessDenied
 	case http.StatusForbidden:
