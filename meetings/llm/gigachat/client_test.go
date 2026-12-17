@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -70,7 +71,7 @@ func runChat(t *testing.T, cfg Config, text string, steps ...chatStep) (string, 
 				t.Fatal("expected a v4 request UUID")
 			}
 			authorized = true
-			return response(200, token), nil
+			return tokenResponse("test-token", 30*time.Minute), nil
 		}
 		if len(steps) == 0 || r.URL.String() != "https://api.giga.chat/v1/chat/completions" ||
 			r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("Content-Type") != "application/json" {
@@ -121,6 +122,7 @@ func TestSummarizeFailure(t *testing.T) {
 	}{
 		{"wrong key", 1, 401, "test-key", llm.ErrAccessDenied},
 		{"missing token", 1, 200, `{}`, llm.ErrInvalidResponse},
+		{"expired token", 1, 200, `{"access_token":"expired","expires_at":1}`, llm.ErrInvalidResponse},
 		{"access denied", 2, 403, "test-token", llm.ErrAccessDenied},
 		{"quota", 2, 402, "secret text", llm.ErrQuotaExceeded},
 		{"too large", 2, 413, "secret text", llm.ErrInvalidRequest},

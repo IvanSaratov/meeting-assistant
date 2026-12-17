@@ -11,12 +11,10 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/google/uuid"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 )
@@ -56,6 +54,10 @@ type Client struct {
 	temperature float64
 	partBytes   int
 	http        http.Client
+
+	tokenMu sync.Mutex
+	token   oauthToken
+	pending *tokenRequest
 }
 
 func NewClient(cfg Config) (*Client, error) {
@@ -122,16 +124,12 @@ func (c *Client) Summarize(ctx context.Context, transcript string) (string, erro
 	if !utf8.ValidString(transcript) {
 		return "", llm.ErrInvalidRequest
 	}
-	token, err := c.accessToken(ctx)
-	if err != nil {
-		return "", err
-	}
 	if len(transcript) <= c.partBytes {
-		return c.complete(ctx, token, prompt, transcript)
+		return c.complete(ctx, prompt, transcript)
 	}
 	var notes strings.Builder
 	for part := range transcriptParts(transcript, c.partBytes) {
-		text, err := c.complete(ctx, token, notesPrompt, part)
+		text, err := c.complete(ctx, notesPrompt, part)
 		if err != nil {
 			return "", err
 		}
@@ -143,11 +141,12 @@ func (c *Client) Summarize(ctx context.Context, transcript string) (string, erro
 		}
 		notes.WriteString(text)
 	}
-	return c.complete(ctx, token, mergePrompt, notes.String())
+	return c.complete(ctx, mergePrompt, notes.String())
 }
 
-func (c *Client) complete(ctx context.Context, token, instruction, text string) (string, error) {
-	if err := ctx.Err(); err != nil {
+func (c *Client) complete(ctx context.Context, instruction, text string) (string, error) {
+	token, err := c.accessToken(ctx)
+	if err != nil {
 		return "", err
 	}
 	body, err := json.Marshal(struct {
@@ -191,31 +190,6 @@ func (c *Client) complete(ctx context.Context, token, instruction, text string) 
 	return summary, nil
 }
 
-func (c *Client) accessToken(ctx context.Context) (string, error) {
-	id, err := uuid.NewRandom()
-	if err != nil {
-		return "", err
-	}
-	form := url.Values{"scope": {c.scope}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Basic "+c.key)
-	req.Header.Set("RqUID", id.String())
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var result struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := c.do(req, &result); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(result.AccessToken) == "" {
-		return "", llm.ErrInvalidResponse
-	}
-	return result.AccessToken, nil
-}
-
 func (c *Client) do(req *http.Request, result any) error {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "meeting-assistant")
@@ -229,7 +203,12 @@ func (c *Client) do(req *http.Request, result any) error {
 	defer resp.Body.Close()
 	// Тело ошибки провайдера может содержать данные запроса.
 	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		if value, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); ok {
+			c.discardToken(value)
+		}
+		return llm.ErrAccessDenied
+	case http.StatusForbidden:
 		return llm.ErrAccessDenied
 	case http.StatusPaymentRequired:
 		return llm.ErrQuotaExceeded
