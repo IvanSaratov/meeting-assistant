@@ -24,10 +24,8 @@ func TestList(t *testing.T) {
 			t.Errorf("missing %s in %q", field, text)
 		}
 	}
-	for _, args := range [][]string{{"--json", "list"}, {"list", "--json"}} {
-		if got := execute(t, 0, args...); got != body+"\n" {
-			t.Errorf("%v: %s", args, got)
-		}
+	if got := execute(t, 0, "--json", "list"); got != body+"\n" {
+		t.Error(got)
 	}
 }
 
@@ -52,7 +50,7 @@ func TestStatus(t *testing.T) {
 			t.Error(stamp, text)
 		}
 	}
-	if got := execute(t, 0, "status", "12", "--json"); got != body+"\n" {
+	if got := execute(t, 0, "--json", "status", "12"); got != body+"\n" {
 		t.Error(got)
 	}
 }

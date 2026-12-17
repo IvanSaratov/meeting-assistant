@@ -40,7 +40,7 @@ func TestLoadLostResponse(t *testing.T) {
 		ID  int64  `json:"meeting_id"`
 		Key string `json:"key"`
 	}
-	raw := execute(t, 0, "load", "--json", path)
+	raw := execute(t, 0, "--json", "load", path)
 	if err := json.Unmarshal([]byte(raw), &result); err != nil || result.ID != 123 || result.Key == "" || calls.Load() != 2 || <-keys != result.Key || <-keys != result.Key {
 		t.Fatalf("lost response: %s (%d requests)", raw, calls.Load())
 	}
@@ -66,20 +66,13 @@ func TestUploadRetries(t *testing.T) {
 		before := calls.Load()
 		args := append(flags, "load", "--key", "same", path)
 		got := execute(t, 1, args...)
-		if n := calls.Load() - before; n != want || strings.Contains(got, "sensitive") {
+		if n := calls.Load() - before; n != want {
 			t.Fatalf("%v: %d requests, want %d, got %s", args, n, want, got)
 		}
 	}
-	cfg := `{"upload_retries":0,"gigachat_authorization_key":"sensitive"}`
-	if err := os.WriteFile("options.json", []byte(cfg), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MEETINGS_CONFIG", "options.json")
+	check(2)
+	t.Setenv("MEETINGS_UPLOAD_RETRIES", "0")
 	check(1)
-	if err := os.WriteFile(".env", []byte("MEETINGS_UPLOAD_RETRIES=2\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	check(3)
 	t.Setenv("MEETINGS_UPLOAD_RETRIES", "10")
 	check(11)
 	check(1, "--upload-retries", "0")
@@ -103,7 +96,7 @@ func TestLoadErrors(t *testing.T) {
 		t.Fatal("unexpected upload")
 	}
 	var failure cliError
-	got := execute(t, 1, "load", "--json", path)
+	got := execute(t, 1, "--json", "load", path)
 	if err := json.Unmarshal([]byte(got), &failure); err != nil || failure.Code != "network" || failure.Key == "" || calls.Load() != 2 {
 		t.Fatal(got)
 	}
@@ -131,7 +124,7 @@ func TestLoadResponseErrors(t *testing.T) {
 				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			})
-			got := execute(t, 1, "load", "--json", "--key", "same", path)
+			got := execute(t, 1, "--json", "load", "--key", "same", path)
 			var failure cliError
 			if json.Unmarshal([]byte(got), &failure) != nil || failure.Code != tc.code || failure.Key != "same" ||
 				failure.Message == "" || strings.Contains(got, "private") || calls.Load() != 1 {

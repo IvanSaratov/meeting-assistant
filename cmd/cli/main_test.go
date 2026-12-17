@@ -15,7 +15,7 @@ import (
 func isolatedCLI(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	for _, name := range []string{"MEETINGS_URL", "MEETINGS_JSON", "MEETINGS_TIMEOUT", "MEETINGS_UPLOAD_RETRIES", "MEETINGS_CONFIG"} {
+	for _, name := range []string{"MEETINGS_URL", "MEETINGS_JSON", "MEETINGS_TIMEOUT", "MEETINGS_UPLOAD_RETRIES"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -51,54 +51,44 @@ func TestSettingsPriority(t *testing.T) {
 	}))
 	defer server.Close()
 	url := server.URL + "/api/"
-	if err := os.WriteFile("options.json", []byte(fmt.Sprintf(`{"url":%q,"json":true,"timeout":"3s"}`, url)), 0600); err != nil {
+	if err := os.WriteFile(".env", []byte("broken@=sensitive"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := execute(t, 0, "list", "--config", "options.json"); got != "[]\n" {
-		t.Fatal(got)
-	}
-	if err := os.WriteFile(".env", []byte("MEETINGS_CONFIG=options.json\nMEETINGS_URL="+url+"\nMEETINGS_JSON=false\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := execute(t, 0, "list"); !strings.Contains(got, "нет") {
-		t.Fatal(got)
-	}
+	t.Setenv("MEETINGS_CONFIG", "missing.json")
+	t.Setenv("MEETINGS_URL", url)
 	t.Setenv("MEETINGS_JSON", "true")
 	if got := execute(t, 0, "list"); got != "[]\n" {
 		t.Fatal(got)
 	}
 	t.Setenv("MEETINGS_URL", "invalid")
-	if got := execute(t, 0, "--url", url, "list", "--json=false"); !strings.Contains(got, "нет") {
+	if got := execute(t, 0, "--url", url, "--json=false", "list"); !strings.Contains(got, "нет") {
 		t.Fatal(got)
 	}
 }
 
 func TestFlagsOverrideInvalidEnvironment(t *testing.T) {
-	isolatedCLI(t)
-	serveCLI(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
-	t.Setenv("MEETINGS_TIMEOUT", "bad")
-	t.Setenv("MEETINGS_JSON", "bad")
-	for _, timeout := range []string{"1h", "5s", "4m"} {
-		if got := execute(t, 0, "list", "--timeout", timeout, "--json"); got != "[]\n" {
-			t.Fatal(got)
-		}
+	for _, tc := range []struct {
+		name string
+		flag string
+	}{
+		{"MEETINGS_TIMEOUT", "--timeout=5s"},
+		{"MEETINGS_UPLOAD_RETRIES", "--upload-retries=0"},
+		{"MEETINGS_JSON", "--json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedCLI(t)
+			serveCLI(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
+			t.Setenv("MEETINGS_JSON", "true")
+			t.Setenv(tc.name, "sensitive")
+			got := execute(t, 2, "list")
+			if strings.Contains(got, "sensitive") || !strings.Contains(got, tc.name) {
+				t.Fatal(got)
+			}
+			if got := execute(t, 0, tc.flag, "list"); got != "[]\n" {
+				t.Fatal(got)
+			}
+		})
 	}
-	if got := execute(t, 2, "list", "--json"); !json.Valid([]byte(got)) || !strings.Contains(got, "--timeout") {
-		t.Fatal(got)
-	}
-	execute(t, 2, "list", "--timeout", "1s")
-}
-
-func TestInvalidDotEnv(t *testing.T) {
-	isolatedCLI(t)
-	if err := os.WriteFile(".env", []byte("broken@=sensitive"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	got := execute(t, 2, "list", "--json")
-	if !json.Valid([]byte(got)) || strings.Contains(got, "sensitive") {
-		t.Fatal(got)
-	}
-	execute(t, 0, "--help")
 }
 
 func TestCLIUsageErrors(t *testing.T) {
@@ -106,21 +96,35 @@ func TestCLIUsageErrors(t *testing.T) {
 	if help := execute(t, 0, "--help"); !strings.Contains(help, "list") || !strings.Contains(help, "MEETINGS_URL") {
 		t.Fatal(help)
 	}
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected HTTP request") })
+	addr := os.Getenv("MEETINGS_URL")
 	t.Setenv("MEETINGS_JSON", "true")
 	for _, args := range [][]string{
-		{"missing"}, {"--bad"}, {"list", "extra"}, {"list", "--bad"}, {"list", "--config", "missing.json"},
-		{"--url", "file:///a", "list"}, {"list", "--timeout", "0s"},
-		{"list", "--upload-retries", "-1"}, {"list", "--upload-retries", "11"}, {"list", "--upload-retries", "bad"},
+		{"missing"}, {"help", "missing"}, {"--bad"}, {"list", "extra"}, {"list", "--bad"}, {"--config", "missing.json", "list"},
+		{"list", "--json"}, {"status", "1", "--json"}, {"list", "--timeout", "1s"}, {"list", "--url", addr},
+		{"load", "--upload-retries", "0", "recording.mp3"}, {"--key", "same", "load", "recording.mp3"},
+		{"--url", "file:///a", "list"}, {"--url", addr + "#", "list"}, {"--timeout", "0s", "list"},
+		{"--upload-retries", "-1", "list"}, {"--upload-retries", "11", "list"}, {"--json=sensitive", "list"},
 		{"get"}, {"summary", "3", "4"}, {"get", "-1"}, {"status", "0"}, {"status", "1/foo"}, {"get", "9223372036854775808"},
 		{"transcribe"}, {"summarize", "0"}, {"retry", "31"}, {"retry", "31", "other"}, {"retry", "1", "summarize", "extra"},
 	} {
 		got := execute(t, 2, args...)
 		var result cliError
-		if json.Unmarshal([]byte(got), &result) != nil || result.Code != "usage" {
+		if json.Unmarshal([]byte(got), &result) != nil || result.Code != "usage" || strings.Contains(got, "sensitive") {
 			t.Errorf("%v: %s", args, got)
 		}
 	}
-	if got := execute(t, 2, "list", "--json=false", "--bad"); json.Valid([]byte(got)) {
+	if got := execute(t, 2, "--json=false", "--bad"); json.Valid([]byte(got)) {
 		t.Fatal(got)
+	}
+}
+
+func TestInvalidFlagOutputFormat(t *testing.T) {
+	isolatedCLI(t)
+	for _, flag := range []string{"--timeout", "--upload-retries"} {
+		got := execute(t, 2, flag, "sensitive", "--json", "list")
+		if !json.Valid([]byte(got)) || !strings.Contains(got, flag) || strings.Contains(got, "sensitive") {
+			t.Error(got)
+		}
 	}
 }

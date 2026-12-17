@@ -15,7 +15,7 @@ func TestTimeoutReadingBody(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	if got := execute(t, 1, "list", "--timeout", "100ms", "--json"); !strings.Contains(got, `"error":"timeout"`) {
+	if got := execute(t, 1, "--timeout", "100ms", "--json", "list"); !strings.Contains(got, `"error":"timeout"`) {
 		t.Fatal(got)
 	}
 }

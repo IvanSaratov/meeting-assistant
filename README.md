@@ -38,11 +38,11 @@ GIGACHAT_SCOPE=GIGACHAT_API_PERS
 
 **Доступ и данные.** Сервер рассчитан на одного пользователя. Входа по паролю нет. Веб и API доступны на `127.0.0.1:8080`, PostgreSQL доступен только внутри сети Compose. Не открывайте сервис в интернет без защиты доступа. Для другого порта задайте `HTTP_PORT` в `.env`. Свой пароль базы можно задать через `POSTGRES_PASSWORD` до первого запуска.
 
-Встроенный CLI работает в контейнере сервера. Подставьте номер своей встречи.
+Встроенный [CLI](cmd/cli/README.md) работает в контейнере сервера. Общие флаги указывайте перед командой. Подставьте номер своей встречи.
 
 ```sh
 docker compose exec httpapi meetings list
-docker compose exec httpapi meetings status 1
+docker compose exec httpapi meetings --json status 1
 docker compose exec httpapi meetings get 1
 ```
 
@@ -62,13 +62,15 @@ DATABASE_URL='postgres://meetings@127.0.0.1:5432/meetings?sslmode=disable' go ru
 
 При запуске без Docker сервер читает переменные окружения, затем ищет недостающие значения в `.env` в каталоге запуска. Файл необязателен. Пустая переменная в окружении перекрывает значение из файла. Например, при `HTTP_ADDR=` сервер слушает стандартный адрес `127.0.0.1:8080`.
 
-Например, если подключение к базе уже задано в `.env`, на один запуск можно увеличить лимит записи и таймауты.
+Если подключение к базе уже задано в `.env`, на один запуск можно увеличить лимит записи и таймауты.
 
 ```sh
 RECORDING_MAX_MB=512 SPEECH_TIMEOUT=1h LLM_TIMEOUT=4m go run ./cmd/httpapi
 ```
 
-В Docker Compose адрес сервера, подключение к базе, каталог для `FILE_STORE=disk` и пути к моделям задаёт [compose.yaml](infra/compose.yaml). Параметры [CLI](cmd/cli/README.md) задаются отдельно.
+В Docker Compose адрес сервера, подключение к базе, каталог для `FILE_STORE=disk` и пути к моделям задаёт [compose.yaml](infra/compose.yaml).
+
+[CLI](cmd/cli/README.md) принимает флаги и переменные окружения `MEETINGS_*`. Сам клиент не читает `.env` и файлы JSON.
 
 При обновлении перенесите настройки сервера из JSON и флагов в [переменные окружения](.env.example). Вместо `worker_concurrency` и `--worker-concurrency` используйте `WORKER_CONCURRENCY`. Сервер больше не читает `HTTP_CONFIG`. Замените старый лимит в байтах `RECORDING_MAX_BYTES=268435456` на `RECORDING_MAX_MB=256` либо пересчитайте свой лимит в МиБ.
 

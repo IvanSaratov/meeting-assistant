@@ -26,8 +26,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cmd := &cli.Command{
 		Name: "meetings", Usage: "Записи встреч, расшифровки и выжимки",
 		Writer: stdout, ErrWriter: stderr,
-		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
-			return usage("Проверьте параметры команды. " + err.Error())
+		OnUsageError: func(context.Context, *cli.Command, error, bool) error {
+			return usage("Проверьте параметры команды. Общие флаги укажите перед командой. Справка — meetings --help.")
 		},
 		ExitErrHandler: func(context.Context, *cli.Command, error) {},
 		Action: func(_ context.Context, cmd *cli.Command) error {
@@ -56,9 +56,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	var failure *cliError
-	if !errors.As(err, &failure) {
-		failure = &cliError{Code: "error", Message: err.Error()}
+	failure, ok := errors.AsType[*cliError](err)
+	if !ok {
+		if _, ok := errors.AsType[cli.ExitCoder](err); ok {
+			failure = usage("Неизвестная команда. Список команд — meetings --help.")
+		} else {
+			failure = &cliError{Code: "error", Message: "Не удалось вывести результат."}
+		}
 	}
 	if c.json {
 		_ = json.NewEncoder(stderr).Encode(failure)
