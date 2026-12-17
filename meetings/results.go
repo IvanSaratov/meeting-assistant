@@ -73,7 +73,7 @@ func (s *RecordingService) saveText(ctx context.Context, task worker.Task, text 
 	}
 	data := []byte(text)
 	digest := sha256.Sum256(data)
-	// Строку вида «ID:операция:хеш» клиент может прислать как ключ доставки.
+	// Строку вида "ID:операция:хеш" клиент может прислать как ключ доставки.
 	// Поэтому для оригинала используем SHA-256, а для результата — SHA-512/256.
 	key := sha512.Sum512_256(fmt.Appendf(nil, "%d:%s:%x", task.MeetingID, task.Operation, digest))
 	if err := s.config.Files.Put(ctx, key, bytes.NewReader(data), int64(len(data)), digest); err != nil {
