@@ -12,6 +12,7 @@ require (
 	github.com/gopxl/beep/v2 v2.1.1
 	github.com/joho/godotenv v1.5.1
 	github.com/lib/pq v1.12.3
+	github.com/sethvargo/go-retry v0.7.0
 	github.com/tphakala/go-m4a v0.5.0
 	github.com/urfave/cli/v3 v3.15.2
 	go.uber.org/zap v1.28.0

@@ -16,12 +16,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sethvargo/go-retry"
+
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 )
 
 const (
-	tokenURL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-	chatURL  = "https://api.giga.chat/v1/chat/completions"
+	tokenURL    = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+	chatURL     = "https://api.giga.chat/v1/chat/completions"
+	maxAttempts = 3
 )
 
 var (
@@ -185,22 +188,48 @@ func (c *Client) complete(ctx context.Context, instruction, text string) (string
 }
 
 func (c *Client) sendChat(ctx context.Context, body []byte, result any) error {
-	for range 2 {
-		token, err := c.accessToken(ctx)
-		if err != nil {
-			return err
+	// После 401 повторяем запрос сразу, но он тоже входит в общий лимит.
+	attempts := 0
+	refreshed := false
+	err := retry.Do(ctx, retry.NewExponential(time.Second), func(ctx context.Context) error {
+		for attempts < maxAttempts {
+			token, err := c.accessToken(ctx)
+			if err != nil {
+				return err
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			attempts++
+			err = c.do(req, result)
+			if err == llm.ErrRateLimited && attempts < maxAttempts {
+				return retry.RetryableError(err)
+			}
+			if err != errTokenRejected {
+				return err
+			}
+			if refreshed {
+				break
+			}
+			refreshed = true
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		if err := c.do(req, result); err != errTokenRejected {
-			return err
-		}
+		return llm.ErrAccessDenied
+	})
+	if cause := ctx.Err(); cause != nil {
+		return cause
 	}
-	return llm.ErrAccessDenied
+	return err
+}
+
+// Если ответ потерялся, GigaChat уже мог списать токены за генерацию.
+func unavailable(req *http.Request) error {
+	if req.URL.String() == tokenURL {
+		return retry.RetryableError(llm.ErrUnavailable)
+	}
+	return llm.ErrUnavailable
 }
 
 func (c *Client) do(req *http.Request, result any) error {
@@ -211,7 +240,10 @@ func (c *Client) do(req *http.Request, result any) error {
 		if cause := req.Context().Err(); cause != nil {
 			return cause
 		}
-		return llm.ErrUnavailable
+		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+			return llm.ErrUnavailable
+		}
+		return unavailable(req)
 	}
 	defer resp.Body.Close()
 	// Тело ошибки провайдера может содержать данные запроса.
@@ -228,6 +260,9 @@ func (c *Client) do(req *http.Request, result any) error {
 		return llm.ErrQuotaExceeded
 	case http.StatusTooManyRequests:
 		return llm.ErrRateLimited
+	case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return unavailable(req)
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return llm.ErrInvalidRequest
 	case http.StatusOK:
@@ -240,7 +275,7 @@ func (c *Client) do(req *http.Request, result any) error {
 		return cause
 	}
 	if err != nil {
-		return llm.ErrUnavailable
+		return unavailable(req)
 	}
 	if len(data) > limit || json.Unmarshal(data, result) != nil {
 		return llm.ErrInvalidResponse

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sethvargo/go-retry"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 )
@@ -58,7 +59,12 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 }
 
 func (c *Client) refreshToken(ctx context.Context, pending *tokenRequest) (string, error) {
-	token, err := c.requestToken(ctx)
+	backoff := retry.WithMaxRetries(maxAttempts-1, retry.NewExponential(time.Second))
+	token, err := retry.DoValue(ctx, backoff, c.requestToken)
+	// При отмене во время паузы go-retry добавляет к ошибке контекста последнюю ошибку OAuth.
+	if cause := ctx.Err(); cause != nil {
+		err = cause
+	}
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 	// Без срока действия токен можно использовать сейчас, но не сохранять для следующих запросов.
@@ -95,6 +101,9 @@ func (c *Client) requestToken(ctx context.Context) (oauthToken, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var token oauthToken
 	if err := c.do(req, &token); err != nil {
+		if err == llm.ErrRateLimited {
+			return oauthToken{}, retry.RetryableError(err)
+		}
 		return oauthToken{}, err
 	}
 	expired := token.ExpiresAt != 0 && token.ExpiresAt <= time.Now().UnixMilli()

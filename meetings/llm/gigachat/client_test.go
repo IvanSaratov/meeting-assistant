@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -124,13 +125,13 @@ func TestSummarizeFailure(t *testing.T) {
 		want   error
 	}{
 		{"wrong key", 1, 401, "test-key", llm.ErrAccessDenied},
+		{"OAuth redirect", 1, 302, "private", llm.ErrUnavailable},
 		{"missing token", 1, 200, `{}`, llm.ErrInvalidResponse},
 		{"expired token", 1, 200, `{"access_token":"expired","expires_at":1}`, llm.ErrInvalidResponse},
 		{"access denied", 2, 403, "test-token", llm.ErrAccessDenied},
 		{"quota", 2, 402, "secret text", llm.ErrQuotaExceeded},
 		{"too large", 2, 413, "secret text", llm.ErrInvalidRequest},
 		{"invalid request", 2, 422, "secret text", llm.ErrInvalidRequest},
-		{"rate limit", 2, 429, "secret text", llm.ErrRateLimited},
 		{"server error", 2, 503, "secret text", llm.ErrUnavailable},
 		{"invalid JSON", 2, 200, "secret text", llm.ErrInvalidResponse},
 		{"missing choices", 2, 200, `{"choices":[]}`, llm.ErrInvalidResponse},
@@ -164,12 +165,73 @@ func TestNoRedirect(t *testing.T) {
 	}
 }
 
-func TestTransportFailure(t *testing.T) {
+func TestChatRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		wait     time.Duration
+		wantErr  error
+	}{
+		{"recovered", []int{429, 429, 200}, 3 * time.Second, nil},
+		{"exhausted", []int{429, 429, 429}, 3 * time.Second, llm.ErrRateLimited},
+		{"after refresh", []int{401, 429, 200}, time.Second, nil},
+		{"shared attempt limit", []int{429, 401, 429}, time.Second, llm.ErrRateLimited},
+		{"last attempt unauthorized", []int{429, 429, 401}, 3 * time.Second, llm.ErrAccessDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var steps []chatStep
+				for _, status := range tc.statuses {
+					reply := response(status, "private")
+					if status == 200 {
+						reply = chatAnswer("Итог")
+					}
+					steps = append(steps, chatStep{prompt, "text", reply})
+				}
+				start := time.Now()
+				got, err := runChat(t, Config{}, "text", steps...)
+				if err != tc.wantErr || err == nil && got != "Итог" {
+					t.Fatalf("got %q, %v, want error %v", got, err, tc.wantErr)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
+				}
+			})
+		})
+	}
+}
+
+func TestChatRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == tokenURL {
+				return tokenResponse("test-token", time.Hour), nil
+			}
+			calls++
+			return response(429, "private"), nil
+		})
+		start := time.Now()
+		_, err := c.Summarize(ctx, "text")
+		if err != context.DeadlineExceeded || calls != 2 || time.Since(start) != 1500*time.Millisecond {
+			t.Fatalf("got %d requests in %v, error %v", calls, time.Since(start), err)
+		}
+	})
+}
+
+func TestChatTransportFailure(t *testing.T) {
+	calls := 0
 	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == tokenURL {
+			return tokenResponse("test-token", time.Hour), nil
+		}
+		calls++
 		return nil, errors.New("test-key: private transport details")
 	})
-	if got, err := c.Summarize(t.Context(), "text"); got != "" || err != llm.ErrUnavailable {
-		t.Fatalf("unexpected response %q, %v", got, err)
+	if got, err := c.Summarize(t.Context(), "text"); got != "" || err != llm.ErrUnavailable || calls != 1 {
+		t.Fatalf("unexpected response %q, %v after %d requests", got, err, calls)
 	}
 }
 

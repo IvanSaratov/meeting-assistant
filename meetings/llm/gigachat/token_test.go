@@ -2,6 +2,7 @@ package gigachat
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -88,26 +89,71 @@ func TestTokenRefreshFailure(t *testing.T) {
 		var calls atomic.Int32
 		release := make(chan struct{})
 		c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
-			if calls.Add(1) == 1 {
+			switch calls.Add(1) {
+			case 1:
 				<-release
+				return nil, errors.New("private transport details")
+			case 2:
 				return response(503, "private"), nil
+			case 3:
+				return response(429, "private"), nil
 			}
 			return tokenResponse("new", time.Hour), nil
 		})
+		start := time.Now()
+		done := make(chan error, 2)
 		for range 2 {
 			go func() {
-				if _, err := c.accessToken(t.Context()); err != llm.ErrUnavailable {
-					t.Errorf("expected shared OAuth failure, got %v", err)
-				}
+				_, err := c.Summarize(t.Context(), "text")
+				done <- err
 			}()
 		}
 		synctest.Wait()
 		close(release)
-		synctest.Wait()
-		if got, err := c.accessToken(t.Context()); got != "new" || err != nil || calls.Load() != 2 {
+		for range 2 {
+			if err := <-done; err != llm.ErrRateLimited {
+				t.Errorf("expected shared OAuth failure, got %v", err)
+			}
+		}
+		if calls.Load() != 3 || time.Since(start) != 3*time.Second {
+			t.Fatalf("got %d OAuth requests in %v", calls.Load(), time.Since(start))
+		}
+		if got, err := c.accessToken(t.Context()); got != "new" || err != nil || calls.Load() != 4 {
 			t.Fatalf("got %d OAuth calls after recovery, error %v", calls.Load(), err)
 		}
 	})
+}
+
+func TestTokenRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts []time.Duration
+		start := time.Now()
+		c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+			attempts = append(attempts, time.Since(start))
+			if r.PostFormValue("scope") != "GIGACHAT_API_PERS" {
+				t.Fatal("missing scope on OAuth request")
+			}
+			if len(attempts) < 3 {
+				return response(429, "private"), nil
+			}
+			return tokenResponse("new", time.Hour), nil
+		})
+		got, err := c.accessToken(t.Context())
+		if got != "new" || err != nil || !slices.Equal(attempts, []time.Duration{0, time.Second, 3 * time.Second}) {
+			t.Fatalf("OAuth attempts at %v, error %v", attempts, err)
+		}
+	})
+}
+
+func TestOAuthCertificateFailure(t *testing.T) {
+	calls := 0
+	c := testClient(t, Config{}, func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, &tls.CertificateVerificationError{Err: errors.New("private certificate details")}
+	})
+	if _, err := c.accessToken(t.Context()); err != llm.ErrUnavailable || calls != 1 {
+		t.Fatalf("got %d OAuth requests, error %v", calls, err)
+	}
 }
 
 func TestCanceledTokenRefresh(t *testing.T) {
@@ -115,10 +161,9 @@ func TestCanceledTokenRefresh(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var calls atomic.Int32
-		c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+		c := testClient(t, Config{}, func(*http.Request) (*http.Response, error) {
 			if calls.Add(1) == 1 {
-				<-r.Context().Done()
-				return nil, r.Context().Err()
+				return response(503, "private"), nil
 			}
 			return tokenResponse("new", time.Hour), nil
 		})
@@ -134,6 +179,7 @@ func TestCanceledTokenRefresh(t *testing.T) {
 			}
 		}()
 		synctest.Wait()
+		// Первый воркер отменяет запрос во время паузы перед повтором.
 		cancel()
 		synctest.Wait()
 	})
