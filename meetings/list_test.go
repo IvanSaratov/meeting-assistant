@@ -29,22 +29,18 @@ func TestList(t *testing.T) {
 	failed := storage.OperationRecord{State: "failed", ErrorMessage: "timeout"}
 	records := []storage.StatusRecord{
 		{MeetingID: 4, CreatedAt: created},
-		{MeetingID: 3, CreatedAt: created, Transcription: transcript, Summary: summary},
-		{MeetingID: 2, CreatedAt: created, Transcription: transcript, Summary: failed},
+		{MeetingID: 3, CreatedAt: created, Transcription: transcript, Summary: summary, Description: "Обсудили план.", DescriptionLimit: 160},
+		{MeetingID: 2, CreatedAt: created, Transcription: transcript, Summary: failed, Description: "Запись встречи…", DescriptionLimit: 15},
 		{MeetingID: 1, CreatedAt: created, Transcription: storage.OperationRecord{State: "transcribed", ResultKey: storage.FileKey{3}}},
 	}
-	prefix := strings.Repeat("я", 158) + "📅"
-	files := memoryFiles{
-		transcript.ResultKey: []byte(prefix + "ещё текст"),
-		summary.ResultKey:    []byte(strings.Repeat(" ", 1000) + "Обсудили\n\tплан.  "),
-	}
+	files := &listFile{Reader: strings.NewReader("")}
 	service := recordingService(t, meetings.RecordingConfig{Metadata: listMetadata{records: records}, Files: files})
 	got, err := service.List(context.Background())
 	if err != nil || len(got) != len(records) {
 		t.Fatalf("List returned %d meetings, %v", len(got), err)
 	}
 	states := []meetings.MeetingState{meetings.StateUploaded, meetings.StateCompleted, meetings.StateFailed, meetings.StateTranscribed}
-	descriptions := []string{"", "Обсудили план.", prefix + "…", ""}
+	descriptions := []string{"", "Обсудили план.", "Запись встречи…", ""}
 	for i, item := range got {
 		if item.MeetingID != records[i].MeetingID || item.CreatedAt != created || item.State != states[i] || item.Description != descriptions[i] {
 			t.Errorf("meeting %d: got %+v; want state %s, description %q", records[i].MeetingID, item, states[i], descriptions[i])
@@ -53,17 +49,20 @@ func TestList(t *testing.T) {
 	if got[2].ErrorMessage != failed.ErrorMessage || got[2].Transcription.State != meetings.StateTranscribed {
 		t.Errorf("summary failure lost operation status: %+v", got[2])
 	}
+	if files.opened {
+		t.Error("list opened a result file")
+	}
 }
 
 type listFile struct {
 	storage.FileStore
 	*strings.Reader
-	opened []storage.FileKey
+	opened bool
 	closed bool
 }
 
-func (f *listFile) Open(_ context.Context, key storage.FileKey) (io.ReadCloser, error) {
-	f.opened = append(f.opened, key)
+func (f *listFile) Open(context.Context, storage.FileKey) (io.ReadCloser, error) {
+	f.opened = true
 	return f, nil
 }
 
@@ -72,25 +71,17 @@ func (f *listFile) Close() error {
 	return nil
 }
 
-func TestListReadsOnlySummaryPrefix(t *testing.T) {
-	record := storage.StatusRecord{
-		MeetingID:     42,
-		Transcription: storage.OperationRecord{State: "transcribed", ResultKey: storage.FileKey{1}},
-		Summary:       storage.OperationRecord{State: "summarized", ResultKey: storage.FileKey{2}},
+func TestListWithShorterDescriptionLimit(t *testing.T) {
+	records := []storage.StatusRecord{
+		{MeetingID: 42, Description: "Итоги 📅 встречи", DescriptionLimit: 160},
+		{MeetingID: 41, Description: "План", DescriptionLimit: 160},
 	}
-	files := &listFile{Reader: strings.NewReader(strings.Repeat("📅", 10000))}
 	service := recordingService(t, meetings.RecordingConfig{
-		Metadata: listMetadata{records: []storage.StatusRecord{record}}, Files: files,
+		Metadata: listMetadata{records: records}, Files: memoryFiles{}, DescriptionLength: 8,
 	})
-	got, err := service.List(context.Background())
-	if err != nil || len(got) != 1 || got[0].Description != strings.Repeat("📅", 159)+"…" {
-		t.Fatalf("got %+v, %v; want a shortened summary", got, err)
-	}
-	if len(files.opened) != 1 || files.opened[0] != record.Summary.ResultKey || !files.closed {
-		t.Fatalf("opened %v, closed %t; want only the summary opened and closed", files.opened, files.closed)
-	}
-	if n := files.Size() - int64(files.Len()); n > 644 {
-		t.Errorf("read %d bytes for a description, want at most 644", n)
+	got, err := service.List(t.Context())
+	if err != nil || len(got) != 2 || got[0].Description != "Итоги 📅…" || got[1].Description != "План" {
+		t.Fatalf("unexpected descriptions: %+v, %v", got, err)
 	}
 }
 
@@ -106,7 +97,6 @@ func TestListErrors(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	dbErr := errors.New("list failed")
-	records := []storage.StatusRecord{{MeetingID: 2}, {MeetingID: 1, Transcription: storage.OperationRecord{State: "transcribed"}}}
 	for _, tc := range []struct {
 		ctx      context.Context
 		metadata listMetadata
@@ -114,9 +104,8 @@ func TestListErrors(t *testing.T) {
 	}{
 		{canceled, listMetadata{}, context.Canceled},
 		{ctx, listMetadata{err: dbErr}, dbErr},
-		{ctx, listMetadata{records: records}, io.ErrUnexpectedEOF},
 	} {
-		service := recordingService(t, meetings.RecordingConfig{Metadata: tc.metadata, Files: interruptedResult{}})
+		service := recordingService(t, meetings.RecordingConfig{Metadata: tc.metadata, Files: memoryFiles{}})
 		if got, err := service.List(tc.ctx); !errors.Is(err, tc.want) || len(got) != 0 {
 			t.Errorf("got %+v, %v; want no partial list and %v", got, err, tc.want)
 		}

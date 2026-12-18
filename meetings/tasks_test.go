@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
@@ -61,8 +62,8 @@ func (m *taskMetadata) FailTask(_ context.Context, task worker.Task, reason stri
 	return m.err
 }
 
-func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, key storage.FileKey) error {
-	m.completed, m.result = task, key
+func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, result storage.TaskResult) error {
+	m.completed, m.result = task, result.Key
 	return m.err
 }
 
@@ -259,6 +260,38 @@ func TestSummaryReleasesTranscriptBeforeCallingLLM(t *testing.T) {
 	})
 	if err := service.HandleTask(ctx, metadata.current); !errors.Is(err, context.Canceled) || metadata.completed.ID != 0 || metadata.failed.ID != 0 {
 		t.Fatalf("after cancellation: %v, %+v", err, metadata)
+	}
+}
+
+type unavailableFiles struct {
+	storage.FileStore
+	onRead bool
+}
+
+func (f unavailableFiles) Open(context.Context, storage.FileKey) (io.ReadCloser, error) {
+	err := fmt.Errorf("open file: %w", storage.ErrDatabaseUnavailable)
+	if f.onRead {
+		return io.NopCloser(iotest.ErrReader(err)), nil
+	}
+	return nil, err
+}
+
+func TestTaskPreservesDatabaseError(t *testing.T) {
+	for _, tc := range []struct {
+		op     worker.Operation
+		onRead bool
+	}{
+		{worker.OperationTranscribe, false},
+		{worker.OperationTranscribe, true},
+		{worker.OperationSummarize, true},
+	} {
+		service, metadata := taskService(t, tc.op, meetings.RecordingConfig{
+			Files: unavailableFiles{onRead: tc.onRead}, Speech: speech.TestClient{}, LLM: llm.TestClient{},
+		})
+		err := service.HandleTask(t.Context(), metadata.current)
+		if !errors.Is(err, storage.ErrDatabaseUnavailable) || metadata.failed.ID != 0 || metadata.completed.ID != 0 {
+			t.Errorf("%s onRead=%t: %v, %+v", tc.op, tc.onRead, err, metadata)
+		}
 	}
 }
 

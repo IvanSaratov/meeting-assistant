@@ -40,7 +40,7 @@ func TestLoadLostResponse(t *testing.T) {
 		ID  int64  `json:"meeting_id"`
 		Key string `json:"key"`
 	}
-	raw := execute(t, 0, "load", "--json", path)
+	raw := execute(t, 0, "--json", "load", path)
 	if err := json.Unmarshal([]byte(raw), &result); err != nil || result.ID != 123 || result.Key == "" || calls.Load() != 2 || <-keys != result.Key || <-keys != result.Key {
 		t.Fatalf("lost response: %s (%d requests)", raw, calls.Load())
 	}
@@ -49,16 +49,41 @@ func TestLoadLostResponse(t *testing.T) {
 	}
 }
 
+func TestUploadRetries(t *testing.T) {
+	isolatedCLI(t)
+	path := recordingFile(t)
+	var calls atomic.Int32
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Idempotency-Key") != "same" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected upload headers")
+		}
+		w.Header().Set("Content-Length", "200")
+		fmt.Fprint(w, "{")
+	})
+	check := func(want int32, flags ...string) {
+		t.Helper()
+		before := calls.Load()
+		args := append(flags, "load", "--key", "same", path)
+		got := execute(t, 1, args...)
+		if n := calls.Load() - before; n != want {
+			t.Fatalf("%v: %d requests, want %d, got %s", args, n, want, got)
+		}
+	}
+	check(2)
+	t.Setenv("MEETINGS_UPLOAD_RETRIES", "0")
+	check(1)
+	t.Setenv("MEETINGS_UPLOAD_RETRIES", "10")
+	check(11)
+	check(1, "--upload-retries", "0")
+}
+
 func TestLoadErrors(t *testing.T) {
 	isolatedCLI(t)
 	path := recordingFile(t)
 	var calls atomic.Int32
 	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Idempotency-Key") == "conflict" {
-			http.Error(w, "private", http.StatusConflict)
-			return
-		}
 		w.Header().Set("Content-Length", "200")
 		fmt.Fprint(w, "{")
 	})
@@ -70,14 +95,41 @@ func TestLoadErrors(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("unexpected upload")
 	}
-	if got := execute(t, 1, "load", "--json", "--key", "conflict", path); !strings.Contains(got, "key_conflict") || strings.Contains(got, "private") || calls.Load() != 1 {
+	var failure cliError
+	got := execute(t, 1, "--json", "load", path)
+	if err := json.Unmarshal([]byte(got), &failure); err != nil || failure.Code != "network" || failure.Key == "" || calls.Load() != 2 {
 		t.Fatal(got)
 	}
-	var failure struct {
-		Key string `json:"key"`
-	}
-	got := execute(t, 1, "load", "--json", path)
-	if err := json.Unmarshal([]byte(got), &failure); err != nil || failure.Key == "" || calls.Load() != 3 {
-		t.Fatal(got)
+}
+
+func TestLoadResponseErrors(t *testing.T) {
+	isolatedCLI(t)
+	path := recordingFile(t)
+	for _, tc := range []struct {
+		status     int
+		body, code string
+	}{
+		{400, "private", "invalid_upload"},
+		{409, "private", "key_conflict"},
+		{413, "private", "file_too_large"},
+		{503, `{"error":"database_unavailable","detail":"private"}`, "database_unavailable"},
+		{202, `{"meeting_id":1}`, "http_error"},
+		{200, `{"meeting_id":0}`, "invalid_response"},
+		{200, `{"private"`, "invalid_response"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			var calls atomic.Int32
+			serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			got := execute(t, 1, "--json", "load", "--key", "same", path)
+			var failure cliError
+			if json.Unmarshal([]byte(got), &failure) != nil || failure.Code != tc.code || failure.Key != "same" ||
+				failure.Message == "" || strings.Contains(got, "private") || calls.Load() != 1 {
+				t.Fatalf("got %s after %d requests", got, calls.Load())
+			}
+		})
 	}
 }

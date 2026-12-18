@@ -9,6 +9,8 @@ import (
 )
 
 var (
+	// ErrDatabaseUnavailable означает временную потерю связи с базой данных.
+	ErrDatabaseUnavailable = errors.New("database temporarily unavailable")
 	// ErrFileConflict — под тем же ключом уже хранится другой файл.
 	ErrFileConflict = errors.New("delivery key already refers to a different file")
 	// ErrFileNotFound — по этому ключу нет файла.

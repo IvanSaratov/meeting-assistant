@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/IvanSaratov/meeting-assistant/cmd/internal/api"
 	"github.com/google/uuid"
 	"github.com/urfave/cli/v3"
 )
@@ -42,42 +42,40 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer file.Close()
 
+	var result struct {
+		api.Upload
+		Key string `json:"key"`
+	}
 	// Сервер мог сохранить запись до обрыва связи. При повторе читаем
 	// файл с начала и отправляем тот же ключ.
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/meetings", io.NewSectionReader(file, 0, info.Size()))
+		body := io.NewSectionReader(file, 0, info.Size())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/meetings", body)
 		if err != nil {
 			return usage("Проверьте адрес сервера.")
 		}
 		req.ContentLength = info.Size()
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Idempotency-Key", key)
-		resp, err := c.send(req, uploadError)
-		if err != nil {
-			var failure *cliError
-			if !errors.As(err, &failure) {
-				return err
-			}
-			if attempt == 0 && failure.Code == "network" && ctx.Err() == nil {
-				continue
-			}
-			failure.Key = key
-			return failure
+		_, failure := c.send(req, &result, uploadError)
+		if failure == nil && result.ID <= 0 {
+			failure = invalidResponse()
 		}
-		var result struct {
-			ID  int64  `json:"meeting_id"`
-			Key string `json:"key"`
+		if failure == nil {
+			break
 		}
-		if json.Unmarshal(resp.body, &result) != nil || result.ID <= 0 {
-			return &cliError{Code: invalidResponse.Code, Message: invalidResponse.Message, Key: key}
+		if failure.Code == "network" && attempt < c.uploadRetries && ctx.Err() == nil {
+			continue
 		}
-		result.Key = key
-		if c.json {
-			return json.NewEncoder(c.out).Encode(result)
-		}
-		_, err = fmt.Fprintf(c.out, "ID встречи: %d\nКлюч загрузки для --key: %s\n", result.ID, key)
-		return err
+		failure.Key = key
+		return failure
 	}
+	result.Key = key
+	if c.json {
+		return json.NewEncoder(c.out).Encode(result)
+	}
+	_, err = fmt.Fprintf(c.out, "ID встречи: %d\nКлюч загрузки для --key: %s\n", result.ID, key)
+	return err
 }
 
 func uploadError(resp *http.Response) *cliError {

@@ -12,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
+	"github.com/lib/pq"
 )
 
 func TestQueueLogsConfirmedChangesAndDatabaseErrors(t *testing.T) {
@@ -185,6 +186,12 @@ func TestEnqueueDiscardsUnconfirmedTaskID(t *testing.T) {
 	checkFailure(readErr)
 }
 
+func expectInterruption(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
+	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
+	return mock.ExpectQuery("UPDATE processing_tasks").WithArgs("Обработка прервана")
+}
+
 func TestInterruptedTasksLogRequiresSuccessfulUpdate(t *testing.T) {
 	var output bytes.Buffer
 	previous := slog.Default()
@@ -194,7 +201,8 @@ func TestInterruptedTasksLogRequiresSuccessfulUpdate(t *testing.T) {
 	failure := errors.New("private query failure")
 	rows := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).
 		AddRow(1, 42, "transcribe", 1).AddRow(2, 43, "summarize", 2).RowError(1, failure)
-	mock.ExpectQuery("UPDATE processing_tasks").WillReturnRows(rows)
+	expectInterruption(mock).WillReturnRows(rows)
+	mock.ExpectRollback()
 	err := NewMetadataStore(db).FailInterruptedTasks(context.Background())
 	if !errors.Is(err, failure) || strings.Contains(output.String(), "task state changed") ||
 		strings.Contains(output.String(), "private") || !strings.Contains(output.String(), "database operation failed") {
@@ -206,14 +214,94 @@ func TestFailInterruptedTasks(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)
 	rows := sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(1, 42, "transcribe", 1)
-	mock.ExpectQuery("UPDATE processing_tasks").WithArgs("Обработка прервана").WillReturnRows(rows)
+	expectInterruption(mock).WillReturnRows(rows)
+	mock.ExpectCommit()
 	if err := store.FailInterruptedTasks(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	failure := errors.New("update failed")
-	mock.ExpectQuery("UPDATE processing_tasks").WillReturnError(failure)
+	failure := errors.New("commit failed")
+	expectInterruption(mock).WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}))
+	mock.ExpectCommit().WillReturnError(failure)
 	if err := store.FailInterruptedTasks(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("expected database error, got %v", err)
+	}
+}
+
+func TestRecoveryWaitsForClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		commit  bool
+		state   string
+		attempt int64
+	}{
+		{"committed", true, "failed", 1},
+		{"rolled back", false, "created", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testDB(t)
+			store := NewMetadataStore(db)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			id := register(t, store, storage.RecordingRegistration{Key: storage.FileKey{1}, Size: 1})
+			taskID := insertCreatedTask(t, db, id, "transcribe")
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, "UPDATE processing_tasks SET state = 'processing', attempt = 1 WHERE id = $1", taskID); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() { done <- store.FailInterruptedTasks(ctx) }()
+			// Завершаем выдачу задачи, только когда сверка уже ждёт её транзакцию.
+			for {
+				var waiting bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM pg_locks
+					WHERE relation = 'processing_tasks'::regclass AND NOT granted)`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("recovery finished before claim: %v", err)
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			if tc.commit {
+				err = tx.Commit()
+			} else {
+				err = tx.Rollback()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			record, err := store.Status(ctx, id)
+			if err != nil || record.Transcription.State != tc.state || record.Transcription.Attempt != tc.attempt {
+				t.Fatalf("after recovery: %+v, %v", record.Transcription, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryServerTimeout(t *testing.T) {
+	db, mock := mockDatabase(t)
+	store := NewMetadataStore(db)
+	for _, code := range []pq.ErrorCode{"55P03", "57014"} {
+		failure := &pq.Error{Code: code}
+		mock.ExpectBegin()
+		mock.ExpectExec("LOCK TABLE processing_tasks").WillReturnError(failure)
+		mock.ExpectRollback()
+		err := store.FailInterruptedTasks(t.Context())
+		if !errors.Is(err, storage.ErrDatabaseUnavailable) || !errors.Is(err, failure) {
+			t.Errorf("SQLSTATE %s: expected retryable recovery error, got %v", code, err)
+		}
 	}
 }
 
@@ -299,19 +387,19 @@ func TestFinishTask(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)
 	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
-	key := storage.FileKey{1}
+	result := storage.TaskResult{Key: storage.FileKey{1}, Description: "Итог", DescriptionLimit: 160}
 	mock.ExpectExec(activeAttempt).
-		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "summarized", key[:], "").
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "summarized", result.Key[:], "Итог", 160, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	if err := store.CompleteTask(ctx, task, key); err != nil {
+	if err := store.CompleteTask(ctx, task, result); err != nil {
 		t.Fatal(err)
 	}
 	task.Operation = worker.OperationTranscribe
 	dbErr := errors.New("update failed")
 	mock.ExpectExec(activeAttempt).
-		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "transcribed", key[:], "").
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "transcribed", result.Key[:], "Итог", 160, "").
 		WillReturnError(dbErr)
-	if err := store.CompleteTask(ctx, task, key); !errors.Is(err, dbErr) {
+	if err := store.CompleteTask(ctx, task, result); !errors.Is(err, dbErr) {
 		t.Fatalf("database error: got %v, want %v", err, dbErr)
 	}
 }

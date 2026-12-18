@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,9 +24,10 @@ func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func testClient(t *testing.T, transport transportFunc) *Client {
+func testClient(t *testing.T, cfg Config, transport transportFunc) *Client {
 	t.Helper()
-	c, err := NewClient(Config{AuthorizationKey: "test-key"})
+	cfg.AuthorizationKey = "test-key"
+	c, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,16 +51,20 @@ func chatAnswer(text string) *http.Response {
 	return response(200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":`+string(content)+`}}]}`)
 }
 
-func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
+func runChat(t *testing.T, cfg Config, text string, steps ...chatStep) (string, error) {
 	t.Helper()
+	scope := cfg.Scope
+	if scope == "" {
+		scope = "GIGACHAT_API_PERS"
+	}
 	authorized := false
-	var client llm.Client = testClient(t, func(r *http.Request) (*http.Response, error) {
+	var client llm.Client = testClient(t, cfg, func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.Header.Get("Accept") != "application/json" {
 			t.Fatalf("unexpected %s request headers", r.Method)
 		}
 		if !authorized {
 			if r.URL.String() != "https://ngw.devices.sberbank.ru:9443/api/v2/oauth" ||
-				r.Header.Get("Authorization") != "Basic test-key" || r.PostFormValue("scope") != "GIGACHAT_API_PERS" {
+				r.Header.Get("Authorization") != "Basic test-key" || r.PostFormValue("scope") != scope {
 				t.Fatal("invalid OAuth request")
 			}
 			id, err := uuid.Parse(r.Header.Get("RqUID"))
@@ -64,7 +72,7 @@ func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
 				t.Fatal("expected a v4 request UUID")
 			}
 			authorized = true
-			return response(200, token), nil
+			return tokenResponse("test-token", 30*time.Minute), nil
 		}
 		if len(steps) == 0 || r.URL.String() != "https://api.giga.chat/v1/chat/completions" ||
 			r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("Content-Type") != "application/json" {
@@ -79,14 +87,17 @@ func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Model != "GigaChat-3-Ultra" || body.Temperature == nil || *body.Temperature != 0 {
-			t.Fatal("expected GigaChat-3-Ultra with temperature 0")
+		if body.Model != "GigaChat-3-Ultra" || body.Temperature == nil || *body.Temperature != cfg.Temperature {
+			t.Fatalf("expected GigaChat-3-Ultra with temperature %v", cfg.Temperature)
 		}
 		step := steps[0]
 		steps = steps[1:]
-		want := []chatMessage{{"system", step.instruction}, {"user", step.input}}
+		want := []chatMessage{{"system", strings.TrimSpace(step.instruction)}, {"user", step.input}}
 		if !slices.Equal(body.Messages, want) {
 			t.Fatalf("unexpected messages for input %.30q", step.input)
+		}
+		if step.reply.StatusCode == http.StatusUnauthorized && len(steps) > 0 {
+			authorized = false
 		}
 		return step.reply, nil
 	})
@@ -99,7 +110,7 @@ func runChat(t *testing.T, text string, steps ...chatStep) (string, error) {
 
 func TestSummarize(t *testing.T) {
 	const text = "В пятницу демонстрация.\nОльга проверит \"Каталог\"."
-	got, err := runChat(t, text, chatStep{prompt, text, chatAnswer(" Показ в пятницу.\n")})
+	got, err := runChat(t, Config{}, text, chatStep{prompt, text, chatAnswer(" Показ в пятницу.\n")})
 	if err != nil || got != "Показ в пятницу." {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -114,12 +125,13 @@ func TestSummarizeFailure(t *testing.T) {
 		want   error
 	}{
 		{"wrong key", 1, 401, "test-key", llm.ErrAccessDenied},
+		{"OAuth redirect", 1, 302, "private", llm.ErrUnavailable},
 		{"missing token", 1, 200, `{}`, llm.ErrInvalidResponse},
+		{"expired token", 1, 200, `{"access_token":"expired","expires_at":1}`, llm.ErrInvalidResponse},
 		{"access denied", 2, 403, "test-token", llm.ErrAccessDenied},
 		{"quota", 2, 402, "secret text", llm.ErrQuotaExceeded},
 		{"too large", 2, 413, "secret text", llm.ErrInvalidRequest},
 		{"invalid request", 2, 422, "secret text", llm.ErrInvalidRequest},
-		{"rate limit", 2, 429, "secret text", llm.ErrRateLimited},
 		{"server error", 2, 503, "secret text", llm.ErrUnavailable},
 		{"invalid JSON", 2, 200, "secret text", llm.ErrInvalidResponse},
 		{"missing choices", 2, 200, `{"choices":[]}`, llm.ErrInvalidResponse},
@@ -129,7 +141,7 @@ func TestSummarizeFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			c := testClient(t, func(r *http.Request) (*http.Response, error) {
+			c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 				calls++
 				if calls == tc.step {
 					return response(tc.status, tc.body), nil
@@ -147,18 +159,79 @@ func TestSummarizeFailure(t *testing.T) {
 func TestNoRedirect(t *testing.T) {
 	redirect := response(http.StatusTemporaryRedirect, "")
 	redirect.Header = http.Header{"Location": {"https://example.org/other"}}
-	got, err := runChat(t, "private text", chatStep{prompt, "private text", redirect})
+	got, err := runChat(t, Config{}, "private text", chatStep{prompt, "private text", redirect})
 	if got != "" || err != llm.ErrUnavailable {
 		t.Fatalf("got %q, %v; want redirect rejected", got, err)
 	}
 }
 
-func TestTransportFailure(t *testing.T) {
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+func TestChatRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		wait     time.Duration
+		wantErr  error
+	}{
+		{"recovered", []int{429, 429, 200}, 3 * time.Second, nil},
+		{"exhausted", []int{429, 429, 429}, 3 * time.Second, llm.ErrRateLimited},
+		{"after refresh", []int{401, 429, 200}, time.Second, nil},
+		{"shared attempt limit", []int{429, 401, 429}, time.Second, llm.ErrRateLimited},
+		{"last attempt unauthorized", []int{429, 429, 401}, 3 * time.Second, llm.ErrAccessDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var steps []chatStep
+				for _, status := range tc.statuses {
+					reply := response(status, "private")
+					if status == 200 {
+						reply = chatAnswer("Итог")
+					}
+					steps = append(steps, chatStep{prompt, "text", reply})
+				}
+				start := time.Now()
+				got, err := runChat(t, Config{}, "text", steps...)
+				if err != tc.wantErr || err == nil && got != "Итог" {
+					t.Fatalf("got %q, %v, want error %v", got, err, tc.wantErr)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
+				}
+			})
+		})
+	}
+}
+
+func TestChatRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == tokenURL {
+				return tokenResponse("test-token", time.Hour), nil
+			}
+			calls++
+			return response(429, "private"), nil
+		})
+		start := time.Now()
+		_, err := c.Summarize(ctx, "text")
+		if err != context.DeadlineExceeded || calls != 2 || time.Since(start) != 1500*time.Millisecond {
+			t.Fatalf("got %d requests in %v, error %v", calls, time.Since(start), err)
+		}
+	})
+}
+
+func TestChatTransportFailure(t *testing.T) {
+	calls := 0
+	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == tokenURL {
+			return tokenResponse("test-token", time.Hour), nil
+		}
+		calls++
 		return nil, errors.New("test-key: private transport details")
 	})
-	if got, err := c.Summarize(t.Context(), "text"); got != "" || err != llm.ErrUnavailable {
-		t.Fatalf("unexpected response %q, %v", got, err)
+	if got, err := c.Summarize(t.Context(), "text"); got != "" || err != llm.ErrUnavailable || calls != 1 {
+		t.Fatalf("unexpected response %q, %v after %d requests", got, err, calls)
 	}
 }
 
@@ -166,7 +239,7 @@ func TestCanceledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 		calls++
 		cancel()
 		return nil, r.Context().Err()
@@ -182,6 +255,24 @@ func TestInvalidConfig(t *testing.T) {
 	for _, cfg := range []Config{{}, {AuthorizationKey: "test-key", RootCAPEM: []byte("bad certificate")}} {
 		if c, err := NewClient(cfg); c != nil || err == nil || strings.Contains(err.Error(), "test-key") {
 			t.Fatal("invalid configuration must fail without exposing the key")
+		}
+	}
+}
+
+func TestInvalidParameters(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  Config
+		want error
+	}{
+		{Config{Scope: "GIGACHAT_API_PERS&other=value"}, ErrInvalidScope},
+		{Config{Temperature: -1}, ErrInvalidTemperature},
+		{Config{Temperature: 2.1}, ErrInvalidTemperature},
+		{Config{Temperature: math.NaN()}, ErrInvalidTemperature},
+		{Config{PartBytes: 1023}, ErrInvalidPartBytes},
+	} {
+		tc.cfg.AuthorizationKey = "test-key"
+		if c, err := NewClient(tc.cfg); c != nil || !errors.Is(err, tc.want) {
+			t.Fatalf("got %v, want %v", err, tc.want)
 		}
 	}
 }

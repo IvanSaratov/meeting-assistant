@@ -37,10 +37,20 @@ func TestListSavedMeetings(t *testing.T) {
 		}
 	}
 	uploaded, transcribed, completed := upload("a"), upload("b"), upload("c")
-	complete(transcribed, worker.OperationTranscribe, "Обсудили сроки.")
+	complete(transcribed, worker.OperationTranscribe, strings.Repeat(" ", 1000)+"Обсудили\n\t сроки.  ")
+	if _, err := store.Enqueue(ctx, transcribed, worker.OperationSummarize); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FailTask(ctx, claimTask(t, store), "timeout"); err != nil {
+		t.Fatal(err)
+	}
 	complete(completed, worker.OperationTranscribe, "Полный текст встречи.")
 	complete(completed, worker.OperationSummarize, "Срок согласован.")
 
+	// Описания должны остаться доступны и после потери файлов с полными текстами.
+	if _, err := db.ExecContext(ctx, "DELETE FROM recording_originals"); err != nil {
+		t.Fatal(err)
+	}
 	// У двух новых встреч одна дата, у самой старой — наибольший ID.
 	_, err := db.ExecContext(ctx, `UPDATE meetings SET created_at =
 		CASE WHEN id = $1 THEN TIMESTAMPTZ '2026-01-01' ELSE TIMESTAMPTZ '2026-01-02' END`, completed)

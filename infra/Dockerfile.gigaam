@@ -1,0 +1,30 @@
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=0
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go build -trimpath -o /out/httpapi ./cmd/httpapi \
+    && go build -trimpath -o /out/meetings ./cmd/cli
+
+FROM python:3.12.13-slim-bookworm AS gigaam
+RUN apt-get update && apt-get install -y --no-install-recommends wget libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/gigaam
+RUN python -m venv env \
+    && env/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        torch==2.15.0+cpu torchaudio==2.11.1+cpu
+RUN env/bin/pip install --no-cache-dir imageio-ffmpeg==0.6.0 \
+        'gigaam[torch] @ https://github.com/salute-developers/GigaAM/archive/323ca6982c2238f9a7dd728e769dce09e1bcb908.tar.gz' \
+    && ln -s "$(env/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" /usr/local/bin/ffmpeg
+RUN for file in v4_rnnt.ckpt v4_rnnt_e2e_tokenizer.model v4_rnnt_raw_tokenizer.model vad.ckpt; do \
+        wget -nv -P .cache/gigaam "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/$file" || exit 1; \
+    done
+COPY --chmod=755 meetings/speech/gigaam/transcribe /opt/gigaam/transcribe
+RUN mkdir -p /var/lib/meetings && chown 65532:65532 /var/lib/meetings
+COPY --from=build /out/ /usr/local/bin/
+ENV GIGAAM_BINARY=/opt/gigaam/transcribe \
+    GIGAAM_CACHE_DIR=/opt/gigaam/.cache \
+    GIGAAM_MODEL=v4_rnnt \
+    GIGAAM_DEVICE=cpu
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/httpapi"]

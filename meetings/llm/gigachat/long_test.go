@@ -3,6 +3,7 @@ package gigachat
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -37,7 +38,7 @@ func TestLongTranscript(t *testing.T) {
 				steps[tc.failAt-1].reply = response(503, "private")
 				want, wantErr = "", llm.ErrUnavailable
 			}
-			got, err := runChat(t, first+second, steps...)
+			got, err := runChat(t, Config{}, first+second, steps...)
 			if got != want || !errors.Is(err, wantErr) {
 				t.Fatalf("got %q, %v; want %q, %v", got, err, want, wantErr)
 			}
@@ -45,8 +46,37 @@ func TestLongTranscript(t *testing.T) {
 	}
 }
 
+func TestRetryRejectedTranscriptPart(t *testing.T) {
+	first := strings.Repeat("a", 1024)
+	second := strings.Repeat("b", 1024)
+	got, err := runChat(t, Config{PartBytes: 1024}, first+second,
+		chatStep{notesPrompt, first, chatAnswer("А")},
+		chatStep{notesPrompt, second, response(401, "private")},
+		chatStep{notesPrompt, second, chatAnswer("Б")},
+		chatStep{mergePrompt, "А\n\nБ", chatAnswer("Итог")},
+	)
+	if err != nil || got != "Итог" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestConfiguredTranscriptLimit(t *testing.T) {
+	cfg := Config{Scope: "GIGACHAT_API_B2B", Temperature: 0.3, PartBytes: 1024}
+	// Середина текста попадает внутрь четырёхбайтового символа.
+	first := strings.Repeat("🌳", 128)
+	second := first + "🌳"
+	got, err := runChat(t, cfg, first+second,
+		chatStep{notesPrompt, first, chatAnswer("А")},
+		chatStep{notesPrompt, second, chatAnswer("Б")},
+		chatStep{mergePrompt, "А\n\nБ", chatAnswer("Итог")},
+	)
+	if got != "Итог" || err != nil {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestLongTranscriptRejectsInvalidInput(t *testing.T) {
-	c := testClient(t, func(*http.Request) (*http.Response, error) {
+	c := testClient(t, Config{}, func(*http.Request) (*http.Response, error) {
 		t.Fatal("sent malformed transcript")
 		return nil, nil
 	})
@@ -56,9 +86,10 @@ func TestLongTranscriptRejectsInvalidInput(t *testing.T) {
 }
 
 func TestRejectsOversizedNotes(t *testing.T) {
-	part := strings.Repeat("a", partBytes)
-	notes := strings.Repeat("b", partBytes/2)
-	got, err := runChat(t, strings.Repeat(part, 4),
+	cfg := Config{Scope: "GIGACHAT_API_CORP", Temperature: 2, PartBytes: 2048}
+	part := strings.Repeat("a", cfg.PartBytes)
+	notes := strings.Repeat("b", cfg.PartBytes/2)
+	got, err := runChat(t, cfg, strings.Repeat(part, 4),
 		chatStep{notesPrompt, part, chatAnswer(notes)},
 		chatStep{notesPrompt, part, chatAnswer(notes)},
 	)
@@ -73,22 +104,52 @@ func TestTranscriptParts(t *testing.T) {
 		{strings.Repeat("реплика\n", 10000), "\n"},
 		{strings.Repeat("я", 80001), ""},
 		{strings.Repeat("🌳", 40001), ""},
-		{strings.Repeat("a", partBytes), ""},
+		{strings.Repeat("a", defaultPartBytes), ""},
 	} {
-		parts := transcriptParts(tc.text)
+		parts := slices.Collect(transcriptParts(tc.text, defaultPartBytes))
 		if strings.Join(parts, "") != tc.text {
 			t.Fatal("lost part of the transcript")
 		}
-		if len(tc.text) == partBytes && len(parts) != 1 {
+		if len(tc.text) == defaultPartBytes && len(parts) != 1 {
 			t.Fatal("split a transcript at the exact limit")
 		}
 		for _, part := range parts {
-			if len(part) == 0 || len(part) > partBytes || !utf8.ValidString(part) {
+			if len(part) == 0 || len(part) > defaultPartBytes || !utf8.ValidString(part) {
 				t.Fatalf("invalid part of size %d", len(part))
 			}
 			if !strings.HasSuffix(part, tc.suffix) {
 				t.Fatalf("expected a split after %q", tc.suffix)
 			}
 		}
+	}
+}
+
+func BenchmarkTranscriptParts(b *testing.B) {
+	const sentence = "Мы обсудили план. "
+	text := strings.Repeat(sentence, (1<<20)/len(sentence))
+	for _, tc := range []struct {
+		name, text string
+		firstOnly  bool
+	}{
+		{"160KiB", text[:160<<10], false},
+		{"1MiB", text, false},
+		{"1MiB/first", text, true},
+		{"1MiB/no-punctuation", strings.Repeat("план дня ", 1<<16), false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				size := 0
+				for part := range transcriptParts(tc.text, defaultPartBytes) {
+					size += len(part)
+					if tc.firstOnly {
+						break
+					}
+				}
+				if size == 0 {
+					b.Fatal("no transcript parts")
+				}
+			}
+		})
 	}
 }

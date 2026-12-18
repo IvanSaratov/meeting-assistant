@@ -1,12 +1,40 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestReadWholeText(t *testing.T) {
+	for command, path := range map[string]string{"get": "transcript", "summary": "summary"} {
+		t.Run(command, func(t *testing.T) {
+			isolatedCLI(t)
+			want := strings.Repeat("я", 100000) + "\nконец\t "
+			serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/meetings/9/"+path {
+					t.Error(r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				io.WriteString(w, want)
+			})
+			if got := execute(t, 0, command, "9"); got != want {
+				t.Errorf("received %d bytes, want %d", len(got), len(want))
+			}
+			var result struct {
+				Text string `json:"text"`
+			}
+			got := execute(t, 0, "--json", command, "9")
+			if err := json.Unmarshal([]byte(got), &result); err != nil || result.Text != want {
+				t.Errorf("incorrect JSON, error %v", err)
+			}
+		})
+	}
+}
 
 func TestProcessingCommands(t *testing.T) {
 	isolatedCLI(t)

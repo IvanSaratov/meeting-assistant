@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"strings"
@@ -34,6 +35,17 @@ func checkPublishedText(t *testing.T, ctx context.Context, service *meetings.Rec
 	}
 }
 
+func checkPublishedDescription(t *testing.T, db *sql.DB, task worker.Task, want string, wantLimit int) {
+	t.Helper()
+	var description string
+	var limit int
+	const query = "SELECT description, description_limit FROM processing_tasks WHERE id = $1"
+	err := db.QueryRowContext(t.Context(), query, task.ID).Scan(&description, &limit)
+	if err != nil || description != want || limit != wantLimit {
+		t.Fatalf("task %d: got %q, limit %d, error %v; want %q, limit %d", task.ID, description, limit, err, want, wantLimit)
+	}
+}
+
 func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
@@ -63,6 +75,11 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	if got, err := service.ReadResult(ctx, id, first.Operation); !errors.Is(err, meetings.ErrResultNotReady) || got != "" {
 		t.Fatalf("after rollback: got %q, %v; want no published result", got, err)
 	}
+	var published bool
+	const hasDescription = "SELECT description IS NOT NULL FROM processing_tasks WHERE id = $1"
+	if err := db.QueryRow(hasDescription, first.ID).Scan(&published); err != nil || published {
+		t.Fatalf("after rollback: description published = %t, error %v", published, err)
+	}
 	if err := store.FailTask(ctx, first, "publication failed"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +104,8 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 	if err := store.FailTask(ctx, first, "late failure"); !errors.Is(err, worker.ErrTaskNotActive) {
 		t.Fatalf("stale failure: got %v, want ErrTaskNotActive", err)
 	}
-	text := strings.Repeat("Новый ответ.\n", 16000) + "Конец.\n"
+	prefix := strings.Repeat("я", 158) + "📅"
+	text := prefix + strings.Repeat("Новый ответ.\n", 16000) + "Конец.\n"
 	if err := service.CompleteTask(ctx, second, text); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +114,7 @@ func TestCompleteTaskAfterRollbackAndRetry(t *testing.T) {
 		t.Fatalf("after retry: got %+v, %v", record, err)
 	}
 	checkPublishedText(t, ctx, service, second, text)
+	checkPublishedDescription(t, db, second, prefix+"…", 160)
 }
 
 type lostCompletionReply struct {
@@ -103,14 +122,14 @@ type lostCompletionReply struct {
 	err error
 }
 
-func (s lostCompletionReply) CompleteTask(ctx context.Context, task worker.Task, key storage.FileKey) error {
-	if err := s.MetadataStore.CompleteTask(ctx, task, key); err != nil {
+func (s lostCompletionReply) CompleteTask(ctx context.Context, task worker.Task, result storage.TaskResult) error {
+	if err := s.MetadataStore.CompleteTask(ctx, task, result); err != nil {
 		return err
 	}
 	return s.err
 }
 
-func TestCompleteTaskLostReply(t *testing.T) {
+func TestRecoveryKeepsCommittedResult(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	store := NewMetadataStore(db)
@@ -121,16 +140,22 @@ func TestCompleteTaskLostReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lost := errors.New("database response lost")
+	lost := storage.ErrDatabaseUnavailable
 	service, err := meetings.NewRecordingService(meetings.RecordingConfig{
-		Files: files, Metadata: lostCompletionReply{store, lost},
+		Files: files, Metadata: lostCompletionReply{store, lost}, DescriptionLength: 32,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const text = "Выжимка.\nПоследняя строка.\n"
+	const text = "Выжимка.\nПоследняя\x00строка.\n"
 	if err := service.CompleteTask(ctx, task, text); !errors.Is(err, lost) {
 		t.Fatalf("got %v, want lost response", err)
+	}
+	if err := store.FailInterruptedTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if task, ok, err := store.Claim(ctx); err != nil || ok {
+		t.Fatalf("published result queued again: %+v, %v", task, err)
 	}
 	if err := store.FailTask(ctx, task, "timeout"); !errors.Is(err, worker.ErrTaskNotActive) {
 		t.Fatalf("late failure: got %v, want ErrTaskNotActive", err)
@@ -143,6 +168,7 @@ func TestCompleteTaskLostReply(t *testing.T) {
 		t.Fatalf("after lost response: got %+v, %v", status, err)
 	}
 	checkPublishedText(t, ctx, service, task, text)
+	checkPublishedDescription(t, db, task, "Выжимка. Последняя\uFFFDстрока.", 32)
 }
 
 func TestWorkerContinuesAfterProviderFailure(t *testing.T) {

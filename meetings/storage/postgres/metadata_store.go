@@ -22,9 +22,14 @@ func (s *MetadataStore) Register(ctx context.Context, r storage.RecordingRegistr
 		return 0, errNoDatabase
 	}
 
-	const insert = `INSERT INTO meetings (original_key, sha256, size_bytes)
+	const insert = `WITH new_meeting AS (
+		INSERT INTO meetings (original_key, sha256, size_bytes)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (original_key) DO NOTHING RETURNING id`
+		ON CONFLICT (original_key) DO NOTHING RETURNING id
+	)
+	INSERT INTO meeting_waveforms (meeting_id, state)
+	SELECT id, 'pending' FROM new_meeting
+	RETURNING meeting_id`
 	var id int64
 	err := s.db.QueryRowContext(ctx, insert, r.Key[:], r.SHA256[:], r.Size).Scan(&id)
 	if err == nil {
@@ -65,11 +70,13 @@ func (s *MetadataStore) FileKey(ctx context.Context, meetingID int64) (storage.F
 	return decodeFileKey(raw)
 }
 
-const selectStatus = `SELECT m.id, m.created_at, m.original_key,
+const statusColumns = `m.id, m.created_at, m.original_key,
 			COALESCE(t.id, 0), COALESCE(t.attempt, 0), COALESCE(t.state, ''),
 			t.state_changed_at, COALESCE(t.error_message, ''), t.result_key,
 			COALESCE(s.id, 0), COALESCE(s.attempt, 0), COALESCE(s.state, ''),
-			s.state_changed_at, COALESCE(s.error_message, ''), s.result_key
+			s.state_changed_at, COALESCE(s.error_message, ''), s.result_key`
+
+const fromMeetings = `
 		FROM meetings AS m
 		LEFT JOIN processing_tasks AS t ON t.meeting_id = m.id AND t.operation = 'transcribe'
 		LEFT JOIN processing_tasks AS s ON s.meeting_id = m.id AND s.operation = 'summarize'`
@@ -79,8 +86,9 @@ func (s *MetadataStore) Status(ctx context.Context, meetingID int64) (storage.St
 	if s == nil || s.db == nil {
 		return storage.StatusRecord{}, errNoDatabase
 	}
-	row := s.db.QueryRowContext(ctx, selectStatus+" WHERE m.id = $1", meetingID)
-	record, err := scanStatus(row)
+	const query = "SELECT " + statusColumns + fromMeetings + " WHERE m.id = $1"
+	row := s.db.QueryRowContext(ctx, query, meetingID)
+	record, err := scanStatus(row, false)
 	return record, databaseError("status", err, "meeting_id", meetingID)
 }
 
@@ -89,14 +97,18 @@ func (s *MetadataStore) List(ctx context.Context) ([]storage.StatusRecord, error
 	if s == nil || s.db == nil {
 		return nil, errNoDatabase
 	}
-	rows, err := s.db.QueryContext(ctx, selectStatus+" ORDER BY m.created_at DESC, m.id DESC")
+	const query = "SELECT " + statusColumns + `,
+			COALESCE(s.description, t.description, ''),
+			COALESCE(s.description_limit, t.description_limit, 0)` +
+		fromMeetings + " ORDER BY m.created_at DESC, m.id DESC"
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, databaseError("list", err)
 	}
 	defer rows.Close()
 	var records []storage.StatusRecord
 	for rows.Next() {
-		record, err := scanStatus(rows)
+		record, err := scanStatus(rows, true)
 		if err != nil {
 			return nil, databaseError("list", err)
 		}
@@ -108,17 +120,21 @@ func (s *MetadataStore) List(ctx context.Context) ([]storage.StatusRecord, error
 	return records, nil
 }
 
-func scanStatus(row interface{ Scan(...any) error }) (storage.StatusRecord, error) {
+func scanStatus(row interface{ Scan(...any) error }, withDescription bool) (storage.StatusRecord, error) {
 	var record storage.StatusRecord
 	var original, transcript, summary []byte
 	var transcriptionAt, summaryAt sql.NullTime
-	err := row.Scan(
+	fields := []any{
 		&record.MeetingID, &record.CreatedAt, &original,
 		&record.Transcription.TaskID, &record.Transcription.Attempt, &record.Transcription.State,
 		&transcriptionAt, &record.Transcription.ErrorMessage, &transcript,
 		&record.Summary.TaskID, &record.Summary.Attempt, &record.Summary.State,
 		&summaryAt, &record.Summary.ErrorMessage, &summary,
-	)
+	}
+	if withDescription {
+		fields = append(fields, &record.Description, &record.DescriptionLimit)
+	}
+	err := row.Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.StatusRecord{}, storage.ErrMeetingNotFound
 	}

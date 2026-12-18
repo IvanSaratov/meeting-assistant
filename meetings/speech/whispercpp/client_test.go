@@ -38,6 +38,20 @@ func TestTranscribe(t *testing.T) {
 	}
 }
 
+func TestTranscribeLanguage(t *testing.T) {
+	client := testClient(t, `
+		test "$3" = "-l"
+		test "$4" = "en"
+		cat >/dev/null
+		echo "Meeting on Thursday."
+	`)
+	client.Language = "en"
+	text, err := client.Transcribe(context.Background(), strings.NewReader("audio"))
+	if err != nil || text != "Meeting on Thursday." {
+		t.Fatalf("transcribe in English: got %q, %v", text, err)
+	}
+}
+
 func TestTranscribeInvalidInput(t *testing.T) {
 	client := testClient(t, "echo unexpected")
 	if text, err := client.Transcribe(context.Background(), nil); text != "" || !errors.Is(err, speech.ErrInvalidAudio) {

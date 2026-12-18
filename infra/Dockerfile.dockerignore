@@ -1,7 +1,0 @@
-.git
-key
-docs
-infra
-**/.env
-**/.env.*
-coverage.out

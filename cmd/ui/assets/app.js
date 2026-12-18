@@ -1,13 +1,54 @@
 import './upload.js'
 import { setupPlayer, clearAudio } from './player.js'
 import { showResults } from './results.js'
-import { request, selectedID, statusLabel, isBusy, processMeeting, operationChanged } from './meetings.js'
+import { listMeetings, getStatus, processMeeting } from './api.js'
+import { selectedID, statusLabel, isBusy, operationChanged } from './meetings.js'
 
 const $ = selector => document.querySelector(selector)
 const mobile = matchMedia('(max-width: 760px)')
 const selection = new URLSearchParams(location.search).get('meeting')
+const statusPollMs = Number(document.body.dataset.statusPollMs)
+const listPollMs = Number(document.body.dataset.listPollMs)
 const shortDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long', timeStyle: 'medium' })
+const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long' })
+const clock = new Intl.DateTimeFormat('ru', { timeStyle: 'short' })
+
+let current
+let timer
+let revision = 0
+let sending = false
+let requestedView
+
+function setupTheme() {
+  const system = matchMedia('(prefers-color-scheme: dark)')
+  const button = $('#theme')
+  let preference
+  try {
+    preference = localStorage.getItem('theme')
+  } catch {
+    // Браузер может запретить доступ к хранилищу.
+  }
+
+  function apply() {
+    const dark = preference ? preference === 'dark' : system.matches
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    button.title = dark ? 'Включить светлую тему' : 'Включить тёмную тему'
+    button.setAttribute('aria-label', button.title)
+    button.querySelector('use').setAttribute('href', dark ? '#sun' : '#moon')
+  }
+
+  system.onchange = apply
+  button.onclick = () => {
+    preference = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+    apply()
+    try {
+      localStorage.setItem('theme', preference)
+    } catch {
+      // Выбранная тема останется на текущей странице.
+    }
+  }
+  apply()
+}
 
 function showStatus(node, meeting) {
   node.dataset.state = meeting.state
@@ -17,7 +58,7 @@ function showStatus(node, meeting) {
 function date(node, value, format) {
   const instant = new Date(value)
   node.dateTime = value
-  node.title = fullDate.format(instant)
+  node.title = instant.toLocaleString('ru')
   node.textContent = format.format(instant)
 }
 
@@ -37,12 +78,6 @@ function showList(list, id) {
   }))
 }
 
-let current
-let timer
-let revision = 0
-let sending = false
-let requestedView
-
 function showMeeting(meeting) {
   if (current?.meeting_id !== meeting.meeting_id) {
     setupPlayer(meeting.meeting_id)
@@ -57,14 +92,35 @@ function showMeeting(meeting) {
   showCommands()
   $('article').hidden = false
   $('#title').textContent = 'Встреча №' + meeting.meeting_id
-  document.title = $('#title').textContent + ' · Конспект'
+  document.title = $('#title').textContent + ' · Meeting Assistans'
   showStatus($('#state'), meeting)
   date($('#created'), meeting.created_at, fullDate)
-  showResults(meeting, updated ? requestedView : null)
+  date($('#created-time'), meeting.created_at, clock)
+  showResults(meeting, updated)
   if (updated) requestedView = null
 }
 
-function notice(title, text, empty = false) {
+function showCommands() {
+  const transcribe = $('#transcribe')
+  const summarize = $('#summarize')
+  const done = current.transcription.state === 'transcribed'
+  const operation = done ? current.summary : current.transcription
+  const failed = operation.state === 'failed'
+  $('#commands').hidden = isBusy(current) || current.summary.state === 'summarized'
+  transcribe.hidden = done
+  summarize.hidden = !done
+  transcribe.disabled = summarize.disabled = sending
+  transcribe.textContent = failed ? 'Повторить расшифровку' : 'Расшифровать запись'
+  summarize.textContent = failed ? 'Повторить выжимку' : 'Создать выжимку'
+  $('#failure').hidden = !failed
+  if (failed) {
+    $('#failure strong').textContent = done ? 'Не удалось создать выжимку' : 'Не удалось расшифровать запись'
+    $('#failure p').textContent = operation.error_message || current.error_message || ''
+  }
+}
+
+function showNotice(title, text, empty = false) {
+  $('#drop-hint').hidden = !empty
   $('#first-upload').hidden = !empty
   $('#retry-list').hidden = empty
   $('.workspace').hidden = true
@@ -80,12 +136,11 @@ async function loadList() {
   const refresh = $('#refresh-list')
   refresh.disabled = $('#retry-list').disabled = true
   try {
-    const list = await request('/meetings')
+    const list = await listMeetings()
     if (version !== revision) return
-    if (!Array.isArray(list)) throw new Error('Не удалось прочитать список встреч.')
     const id = current?.meeting_id ?? selectedID(selection, list, mobile.matches)
     if (!list.length && id === null) {
-      notice('Встреч пока нет', 'Загрузите первую запись, чтобы получить расшифровку и выжимку встречи.', true)
+      showNotice('Встреч пока нет', 'Загрузите первую запись, чтобы получить расшифровку и выжимку встречи.', true)
       return
     }
     const selected = list.find(item => item.meeting_id === id)
@@ -100,12 +155,12 @@ async function loadList() {
       showMeeting(selected)
       if (first) $('#list [aria-current]')?.scrollIntoView({ block: 'nearest' })
     }
-    if (selected && isBusy(selected)) timer = setTimeout(checkStatus, 1500)
-    else if (list.some(isBusy)) timer = setTimeout(loadList, 4000)
+    if (selected && isBusy(selected)) timer = setTimeout(checkStatus, statusPollMs)
+    else if (list.some(isBusy)) timer = setTimeout(loadList, listPollMs)
   } catch (error) {
     if (version !== revision) return
     if ($('.workspace').hidden) {
-      notice('Не удалось открыть встречи', error.message)
+      showNotice('Не удалось открыть встречи', error.message)
       $('#all').hidden = selection === null
     } else {
       $('#list-error').hidden = false
@@ -118,32 +173,17 @@ async function loadList() {
   }
 }
 
-function showCommands() {
-  const transcribe = $('#transcribe')
-  const summarize = $('#summarize')
-  const done = current.transcription.state === 'transcribed'
-  transcribe.hidden = done
-  transcribe.disabled = sending || isBusy(current)
-  transcribe.textContent = current.transcription.state === 'failed' ? 'Повторить расшифровку' : 'Расшифровать запись'
-  summarize.hidden = current.summary.state === 'summarized'
-  summarize.disabled = !done || sending || isBusy(current)
-  summarize.classList.toggle('secondary', !done)
-  summarize.textContent = current.summary.state === 'failed' ? 'Повторить выжимку' : 'Создать выжимку'
-  summarize.title = done ? '' : 'Сначала нужна готовая расшифровка'
-  $('#commands').hidden = transcribe.hidden && summarize.hidden
-}
-
 async function checkStatus() {
-  if (!current) return
+  if (!current || sending) return
   clearTimeout(timer)
   const version = ++revision
   try {
-    const status = await request('/meetings/' + current.meeting_id + '/status')
+    const status = await getStatus(current.meeting_id)
     if (version !== revision || status.meeting_id !== current?.meeting_id) return
     showMeeting(status)
     const badge = $('#list [aria-current] .state')
     if (badge) showStatus(badge, status)
-    if (isBusy(status)) timer = setTimeout(checkStatus, 1500)
+    if (isBusy(status)) timer = setTimeout(checkStatus, statusPollMs)
     else loadList()
   } catch (error) {
     if (version !== revision) return
@@ -175,12 +215,15 @@ async function run(view, event) {
   else loadList()
 }
 
+setupTheme()
 $('#transcribe').onclick = event => run('transcription', event)
 $('#summarize').onclick = event => run('summary', event)
 $('#check').onclick = checkStatus
 $('#refresh-list').onclick = loadList
 window.addEventListener('pageshow', event => {
-  if (event.persisted) loadList()
+  if (!event.persisted) return
+  if (current) setupPlayer(current.meeting_id)
+  loadList()
 })
 $('#retry-list').onclick = loadList
 mobile.onchange = () => {

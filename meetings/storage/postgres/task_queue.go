@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 )
 
 var _ worker.TaskQueue = (*MetadataStore)(nil)
@@ -19,31 +22,52 @@ func (s *MetadataStore) FailInterruptedTasks(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errNoDatabase
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return recoveryError(err)
+	}
+	defer tx.Rollback()
+
+	// При потере ответа на COMMIT выдача задачи ещё может завершаться.
+	// После ожидания блокировки отдельный UPDATE увидит её итог.
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE processing_tasks IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		return recoveryError(err)
+	}
 	const query = `UPDATE processing_tasks
 		SET state = 'failed', error_message = $1
 		WHERE state = 'processing'
 		RETURNING id, meeting_id, operation, attempt`
-	rows, err := s.db.QueryContext(ctx, query, "Обработка прервана")
+	rows, err := tx.QueryContext(ctx, query, "Обработка прервана")
 	if err != nil {
-		return databaseError("interrupt", err)
+		return recoveryError(err)
 	}
 	defer rows.Close()
 	var interrupted []worker.Task
 	for rows.Next() {
 		var task worker.Task
 		if err := rows.Scan(&task.ID, &task.MeetingID, &task.Operation, &task.Attempt); err != nil {
-			return databaseError("interrupt", err)
+			return recoveryError(err)
 		}
 		interrupted = append(interrupted, task)
 	}
-	// При ошибке UPDATE может откатиться после получения первых строк.
 	if err := rows.Err(); err != nil {
-		return databaseError("interrupt", err)
+		return recoveryError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return recoveryError(err)
 	}
 	for _, task := range interrupted {
 		taskChange(task, meetings.StateFailed, "interrupt", nil)
 	}
 	return nil
+}
+
+func recoveryError(err error) error {
+	// lock_timeout и statement_timeout могут сработать раньше таймаута сверки.
+	if pq.As(err, pqerror.LockNotAvailable, pqerror.QueryCanceled) != nil {
+		err = errors.Join(storage.ErrDatabaseUnavailable, err)
+	}
+	return databaseError("interrupt", err)
 }
 
 // Enqueue ставит операцию в очередь для существующей встречи.
@@ -144,8 +168,8 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return task, true, nil
 }
 
-// CompleteTask сохраняет ключ результата и статус готовности одним обновлением.
-func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, key storage.FileKey) error {
+// CompleteTask сохраняет ключ результата, описание и статус одним обновлением.
+func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, result storage.TaskResult) error {
 	var state meetings.MeetingState
 	switch task.Operation {
 	case worker.OperationTranscribe:
@@ -155,7 +179,9 @@ func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, key 
 	default:
 		return worker.ErrInvalidOperation
 	}
-	return s.finishTask(ctx, task, state, key[:], "")
+	// PostgreSQL не принимает нулевой символ в поле text. Сам файл остаётся без изменений.
+	result.Description = strings.ReplaceAll(result.Description, "\x00", "\uFFFD")
+	return s.finishTask(ctx, task, state, &result, "")
 }
 
 // FailTask сохраняет причину ошибки текущей попытки.
@@ -163,20 +189,29 @@ func (s *MetadataStore) FailTask(ctx context.Context, task worker.Task, reason s
 	return s.finishTask(ctx, task, meetings.StateFailed, nil, reason)
 }
 
-func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, key []byte, reason string) error {
+func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, result *storage.TaskResult, reason string) error {
 	if s == nil || s.db == nil {
 		return errNoDatabase
 	}
 	if task.Attempt < 1 {
 		return worker.ErrTaskNotActive
 	}
+	var key []byte
+	var description *string
+	var limit *int
+	if result != nil {
+		key = result.Key[:]
+		description = &result.Description
+		limit = &result.DescriptionLimit
+	}
 	// Номер попытки защищает от запоздалого ответа предыдущего воркера.
 	// Проверка состояния не даёт завершить одну попытку дважды.
 	const query = `UPDATE processing_tasks
-		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
+		SET state = $5, result_key = $6, description = $7, description_limit = $8, error_message = NULLIF($9, '')
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3
 			AND attempt = $4 AND state = 'processing'`
-	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason))
+	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt,
+		state, key, description, limit, reason))
 	return taskChange(task, state, "finish", err)
 }
 

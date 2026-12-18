@@ -2,15 +2,12 @@ package main
 
 import (
 	"errors"
-	"fmt"
-	"io/fs"
+	"math"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/joho/godotenv"
-
+	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm"
 	"github.com/IvanSaratov/meeting-assistant/meetings/llm/gigachat"
@@ -22,10 +19,12 @@ import (
 )
 
 type config struct {
-	http       httpConfig
-	database   postgres.Config
-	recordings meetings.RecordingConfig
-	worker     local.Config
+	http           httpConfig
+	database       postgres.Config
+	recordings     meetings.RecordingConfig
+	worker         local.Config
+	cleanupTimeout time.Duration
+	pollIntervals  ui.PollIntervals
 }
 
 type httpConfig struct {
@@ -34,78 +33,41 @@ type httpConfig struct {
 	shutdownTimeout time.Duration
 }
 
-func readEnv(path string) (func(string) string, error) {
-	// Не экспортируем секреты из файла в окружение дочерних процессов.
-	file, err := godotenv.Read(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, errors.New("cannot read or parse .env")
-	}
-	return func(name string) string {
-		if value, ok := os.LookupEnv(name); ok {
-			return value
-		}
-		return file[name]
-	}, nil
-}
-
 func loadConfig(get func(string) string) (config, error) {
 	var cfg config
 	cfg.database.DSN = get("DATABASE_URL")
 	if strings.TrimSpace(cfg.database.DSN) == "" {
-		return config{}, errors.New("DATABASE_URL is required")
+		return config{}, errors.New("укажите подключение к PostgreSQL в DATABASE_URL")
 	}
+	var s serverSettings
+	if err := parseSettings(get, &s); err != nil {
+		return config{}, err
+	}
+	if s.RecordingMB <= 0 || s.RecordingMB > math.MaxInt64>>20 {
+		return config{}, errors.New("укажите положительный размер RECORDING_MAX_MB в МиБ")
+	}
+	// setTimeout принимает задержку в миллисекундах в пределах int32.
+	if s.StatusPoll < time.Millisecond || s.StatusPoll > math.MaxInt32*time.Millisecond {
+		return config{}, errors.New("UI_STATUS_POLL_INTERVAL должен быть от 1ms до 2147483647ms")
+	}
+	if s.ListPoll < time.Millisecond || s.ListPoll > math.MaxInt32*time.Millisecond {
+		return config{}, errors.New("UI_LIST_POLL_INTERVAL должен быть от 1ms до 2147483647ms")
+	}
+
+	cfg.http = httpConfig{addr: s.Addr, headerTimeout: s.HeaderTimeout, shutdownTimeout: s.ShutdownTimeout}
 	cfg.database.Password = get("PGPASSWORD")
-	for _, setting := range []struct {
-		name string
-		dst  *int
-	}{
-		{"DATABASE_MAX_OPEN_CONNS", &cfg.database.MaxOpenConns},
-		{"WORKER_CONCURRENCY", &cfg.worker.Concurrency},
-	} {
-		if value := get(setting.name); value != "" {
-			n, err := strconv.Atoi(value)
-			if err != nil || n <= 0 {
-				return config{}, fmt.Errorf("%s must be a positive integer", setting.name)
-			}
-			*setting.dst = n
-		}
+	cfg.database.ConnectTimeout = s.ConnectTimeout
+	cfg.database.MaxOpenConns = s.MaxOpenConns
+	cfg.worker = local.Config{Concurrency: s.Concurrency, PollInterval: s.PollInterval, ShutdownTimeout: s.WorkerShutdown}
+	cfg.cleanupTimeout = s.CleanupTimeout
+	cfg.pollIntervals = ui.PollIntervals{Status: s.StatusPoll, List: s.ListPoll}
+	cfg.recordings = meetings.RecordingConfig{
+		TempDir: get("RECORDING_TEMP_DIR"), MaxBytes: s.RecordingMB << 20, DescriptionLength: s.DescriptionLength,
+		SpeechTimeout: s.SpeechTimeout, LLMTimeout: s.LLMTimeout,
 	}
-	cfg.http = httpConfig{addr: get("HTTP_ADDR"), headerTimeout: 5 * time.Second, shutdownTimeout: 5 * time.Second}
-	cfg.worker.ShutdownTimeout = 5 * time.Second
-	if cfg.http.addr == "" {
-		cfg.http.addr = "127.0.0.1:8080"
-	}
-	cfg.recordings.TempDir = get("RECORDING_TEMP_DIR")
 	if dir := cfg.recordings.TempDir; dir != "" {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return config{}, errors.New("RECORDING_TEMP_DIR must be an existing directory")
-		}
-	}
-	if value := get("RECORDING_MAX_BYTES"); value != "" {
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n <= 0 {
-			return config{}, errors.New("RECORDING_MAX_BYTES must be a positive integer")
-		}
-		cfg.recordings.MaxBytes = n
-	}
-	for _, setting := range []struct {
-		name string
-		dst  *time.Duration
-	}{
-		{"HTTP_READ_HEADER_TIMEOUT", &cfg.http.headerTimeout},
-		{"HTTP_SHUTDOWN_TIMEOUT", &cfg.http.shutdownTimeout},
-		{"DATABASE_CONNECT_TIMEOUT", &cfg.database.ConnectTimeout},
-		{"WORKER_POLL_INTERVAL", &cfg.worker.PollInterval},
-		{"WORKER_SHUTDOWN_TIMEOUT", &cfg.worker.ShutdownTimeout},
-		{"SPEECH_TIMEOUT", &cfg.recordings.SpeechTimeout},
-		{"LLM_TIMEOUT", &cfg.recordings.LLMTimeout},
-	} {
-		if value := get(setting.name); value != "" {
-			d, err := time.ParseDuration(value)
-			if err != nil || d <= 0 {
-				return config{}, fmt.Errorf("%s must be a positive duration", setting.name)
-			}
-			*setting.dst = d
+			return config{}, errors.New("укажите существующий каталог в RECORDING_TEMP_DIR")
 		}
 	}
 	var err error
@@ -127,16 +89,26 @@ func newSpeechClient(get func(string) string) (speech.Client, error) {
 	case "test":
 		return speech.TestClient{}, nil
 	case "whispercpp":
-		client := whispercpp.Client{Binary: get("WHISPER_BINARY"), Model: get("WHISPER_MODEL")}
+		client := whispercpp.Client{Binary: get("WHISPER_BINARY"), Model: get("WHISPER_MODEL"), Language: get("WHISPER_LANGUAGE")}
 		if strings.TrimSpace(client.Binary) == "" || strings.TrimSpace(client.Model) == "" {
 			return nil, errors.New("WHISPER_BINARY and WHISPER_MODEL are required for whisper.cpp")
 		}
 		return client, nil
 	case "gigaam":
-		if strings.TrimSpace(get("GIGAAM_BINARY")) == "" {
+		client := gigaam.Client{
+			Binary: get("GIGAAM_BINARY"), Model: get("GIGAAM_MODEL"),
+			Device: get("GIGAAM_DEVICE"), CacheDir: get("GIGAAM_CACHE_DIR"),
+		}
+		if strings.TrimSpace(client.Binary) == "" {
 			return nil, errors.New("GIGAAM_BINARY is required for GigaAM")
 		}
-		return gigaam.Client{Binary: get("GIGAAM_BINARY")}, nil
+		if err := client.Validate(); err != nil {
+			if errors.Is(err, gigaam.ErrInvalidDevice) {
+				return nil, errors.New("для GIGAAM_DEVICE выберите auto, cpu или mps")
+			}
+			return nil, errors.New("укажите имя модели в GIGAAM_MODEL без пути к файлу")
+		}
+		return client, nil
 	default:
 		return nil, errors.New("SPEECH_PROVIDER must be off, test, whispercpp or gigaam")
 	}
@@ -149,18 +121,34 @@ func newLLMClient(get func(string) string) (llm.Client, error) {
 	case "test":
 		return llm.TestClient{}, nil
 	case "gigachat":
+		var settings struct {
+			Temperature float64 `env:"GIGACHAT_TEMPERATURE"`
+			PartBytes   int     `env:"GIGACHAT_PART_BYTES" envDefault:"98304"`
+		}
+		if err := parseSettings(get, &settings); err != nil {
+			return nil, err
+		}
 		cfg := gigachat.Config{
 			AuthorizationKey: get("GIGACHAT_AUTHORIZATION_KEY"),
 			Model:            get("GIGACHAT_MODEL"),
+			Scope:            get("GIGACHAT_SCOPE"),
+			Temperature:      settings.Temperature,
+			PartBytes:        settings.PartBytes,
 		}
 		if pem := get("GIGACHAT_ROOT_CA_PEM"); pem != "" {
 			cfg.RootCAPEM = []byte(strings.ReplaceAll(pem, `\n`, "\n"))
 		}
 		client, err := gigachat.NewClient(cfg)
-		if errors.Is(err, llm.ErrAccessDenied) {
+		switch {
+		case errors.Is(err, llm.ErrAccessDenied):
 			return nil, errors.New("invalid or missing GIGACHAT_AUTHORIZATION_KEY")
-		}
-		if err != nil {
+		case errors.Is(err, gigachat.ErrInvalidScope):
+			return nil, errors.New("для GIGACHAT_SCOPE выберите GIGACHAT_API_PERS, GIGACHAT_API_B2B или GIGACHAT_API_CORP")
+		case errors.Is(err, gigachat.ErrInvalidTemperature):
+			return nil, errors.New("для GIGACHAT_TEMPERATURE укажите число от 0 до 2")
+		case errors.Is(err, gigachat.ErrInvalidPartBytes):
+			return nil, errors.New("для GIGACHAT_PART_BYTES укажите целое число от 1024")
+		case err != nil:
 			return nil, errors.New("invalid GIGACHAT_ROOT_CA_PEM")
 		}
 		return client, nil
