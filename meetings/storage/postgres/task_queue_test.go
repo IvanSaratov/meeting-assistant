@@ -387,19 +387,19 @@ func TestFinishTask(t *testing.T) {
 	db, mock := mockDatabase(t)
 	store := NewMetadataStore(db)
 	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationSummarize, Attempt: 2}
-	key := storage.FileKey{1}
+	result := storage.TaskResult{Key: storage.FileKey{1}, Description: "Итог", DescriptionLimit: 160}
 	mock.ExpectExec(activeAttempt).
-		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "summarized", key[:], "").
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "summarized", result.Key[:], "Итог", 160, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	if err := store.CompleteTask(ctx, task, key); err != nil {
+	if err := store.CompleteTask(ctx, task, result); err != nil {
 		t.Fatal(err)
 	}
 	task.Operation = worker.OperationTranscribe
 	dbErr := errors.New("update failed")
 	mock.ExpectExec(activeAttempt).
-		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "transcribed", key[:], "").
+		WithArgs(task.ID, task.MeetingID, task.Operation, task.Attempt, "transcribed", result.Key[:], "Итог", 160, "").
 		WillReturnError(dbErr)
-	if err := store.CompleteTask(ctx, task, key); !errors.Is(err, dbErr) {
+	if err := store.CompleteTask(ctx, task, result); !errors.Is(err, dbErr) {
 		t.Fatalf("database error: got %v, want %v", err, dbErr)
 	}
 }

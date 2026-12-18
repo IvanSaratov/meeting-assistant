@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
@@ -167,8 +168,8 @@ func (s *MetadataStore) Claim(ctx context.Context) (worker.Task, bool, error) {
 	return task, true, nil
 }
 
-// CompleteTask сохраняет ключ результата и статус готовности одним обновлением.
-func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, key storage.FileKey) error {
+// CompleteTask сохраняет ключ результата, описание и статус одним обновлением.
+func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, result storage.TaskResult) error {
 	var state meetings.MeetingState
 	switch task.Operation {
 	case worker.OperationTranscribe:
@@ -178,7 +179,9 @@ func (s *MetadataStore) CompleteTask(ctx context.Context, task worker.Task, key 
 	default:
 		return worker.ErrInvalidOperation
 	}
-	return s.finishTask(ctx, task, state, key[:], "")
+	// PostgreSQL не принимает нулевой символ в поле text. Сам файл остаётся без изменений.
+	result.Description = strings.ReplaceAll(result.Description, "\x00", "\uFFFD")
+	return s.finishTask(ctx, task, state, &result, "")
 }
 
 // FailTask сохраняет причину ошибки текущей попытки.
@@ -186,20 +189,29 @@ func (s *MetadataStore) FailTask(ctx context.Context, task worker.Task, reason s
 	return s.finishTask(ctx, task, meetings.StateFailed, nil, reason)
 }
 
-func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, key []byte, reason string) error {
+func (s *MetadataStore) finishTask(ctx context.Context, task worker.Task, state meetings.MeetingState, result *storage.TaskResult, reason string) error {
 	if s == nil || s.db == nil {
 		return errNoDatabase
 	}
 	if task.Attempt < 1 {
 		return worker.ErrTaskNotActive
 	}
+	var key []byte
+	var description *string
+	var limit *int
+	if result != nil {
+		key = result.Key[:]
+		description = &result.Description
+		limit = &result.DescriptionLimit
+	}
 	// Номер попытки защищает от запоздалого ответа предыдущего воркера.
 	// Проверка состояния не даёт завершить одну попытку дважды.
 	const query = `UPDATE processing_tasks
-		SET state = $5, result_key = $6, error_message = NULLIF($7, '')
+		SET state = $5, result_key = $6, description = $7, description_limit = $8, error_message = NULLIF($9, '')
 		WHERE id = $1 AND meeting_id = $2 AND operation = $3
 			AND attempt = $4 AND state = 'processing'`
-	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt, state, key, reason))
+	err := checkTaskUpdate(s.db.ExecContext(ctx, query, task.ID, task.MeetingID, task.Operation, task.Attempt,
+		state, key, description, limit, reason))
 	return taskChange(task, state, "finish", err)
 }
 

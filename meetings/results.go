@@ -58,7 +58,13 @@ func (s *RecordingService) CompleteTask(ctx context.Context, task worker.Task, t
 	if err != nil {
 		return err
 	}
-	if err := s.config.Metadata.CompleteTask(ctx, task, key); err != nil {
+	limit := s.config.DescriptionLength
+	description, err := descriptionLine(recordingReader{ctx, strings.NewReader(text)}, limit)
+	if err != nil {
+		return fmt.Errorf("prepare description for task %d: %w", task.ID, err)
+	}
+	result := storage.TaskResult{Key: key, Description: description, DescriptionLimit: limit}
+	if err := s.config.Metadata.CompleteTask(ctx, task, result); err != nil {
 		return fmt.Errorf("complete task %d: %w", task.ID, err)
 	}
 	return nil

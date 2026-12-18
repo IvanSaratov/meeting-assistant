@@ -62,8 +62,8 @@ func (m *taskMetadata) FailTask(_ context.Context, task worker.Task, reason stri
 	return m.err
 }
 
-func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, key storage.FileKey) error {
-	m.completed, m.result = task, key
+func (m *taskMetadata) CompleteTask(_ context.Context, task worker.Task, result storage.TaskResult) error {
+	m.completed, m.result = task, result.Key
 	return m.err
 }
 

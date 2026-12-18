@@ -100,11 +100,11 @@ func TestSaveTextDoesNotReturnKeyOnError(t *testing.T) {
 
 type resultMetadata struct {
 	storage.MetadataStore
-	complete func(worker.Task, storage.FileKey) error
+	complete func(worker.Task, storage.TaskResult) error
 }
 
-func (m resultMetadata) CompleteTask(_ context.Context, task worker.Task, key storage.FileKey) error {
-	return m.complete(task, key)
+func (m resultMetadata) CompleteTask(_ context.Context, task worker.Task, result storage.TaskResult) error {
+	return m.complete(task, result)
 }
 
 func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
@@ -130,12 +130,15 @@ func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			metadata := resultMetadata{complete: func(got worker.Task, key storage.FileKey) error {
+			metadata := resultMetadata{complete: func(got worker.Task, result storage.TaskResult) error {
 				calls++
 				if got != task {
 					t.Fatalf("publishing for task %+v, want %+v", got, task)
 				}
-				file, err := files.Open(ctx, key)
+				if result.Description != "Первая строка. После…" || result.DescriptionLimit != 21 {
+					t.Fatalf("unexpected description %q with limit %d", result.Description, result.DescriptionLimit)
+				}
+				file, err := files.Open(ctx, result.Key)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -146,7 +149,7 @@ func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
 				}
 				return tc.dbErr
 			}}
-			service := RecordingService{config: RecordingConfig{Files: tc.files, Metadata: metadata}}
+			service := RecordingService{config: RecordingConfig{Files: tc.files, Metadata: metadata, DescriptionLength: 21}}
 			err := service.CompleteTask(ctx, task, text)
 			if !errors.Is(err, tc.wantErr) || calls != tc.wantCalls {
 				t.Fatalf("got %v and %d publications, want %v and %d", err, calls, tc.wantErr, tc.wantCalls)

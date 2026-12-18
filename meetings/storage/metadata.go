@@ -39,6 +39,14 @@ type RecordingRegistration struct {
 	Size   int64
 }
 
+// TaskResult связывает сохранённый текст с его описанием в списке встреч.
+type TaskResult struct {
+	Key         FileKey
+	Description string
+	// По лимиту можно определить, что настройка длины описания изменилась.
+	DescriptionLimit int
+}
+
 // MetadataStore хранит сведения о встречах и ходе обработки.
 type MetadataStore interface {
 	// Register создаёт встречу. Повтор той же отправки возвращает прежний ID.
@@ -49,8 +57,8 @@ type MetadataStore interface {
 	Status(ctx context.Context, meetingID int64) (StatusRecord, error)
 	// List возвращает все встречи по убыванию даты создания и ID.
 	List(ctx context.Context) ([]StatusRecord, error)
-	// CompleteTask привязывает сохранённый результат и завершает текущую попытку.
-	CompleteTask(ctx context.Context, task worker.Task, key FileKey) error
+	// CompleteTask завершает текущую попытку и публикует ключ результата вместе с описанием.
+	CompleteTask(ctx context.Context, task worker.Task, result TaskResult) error
 	// FailTask записывает ошибку только для текущей попытки.
 	FailTask(ctx context.Context, task worker.Task, reason string) error
 }
