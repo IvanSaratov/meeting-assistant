@@ -29,6 +29,9 @@ type StatusRecord struct {
 	OriginalKey   FileKey
 	Transcription OperationRecord
 	Summary       OperationRecord
+	// Только List возвращает описание и лимит, с которым оно было сохранено.
+	Description      string
+	DescriptionLimit int
 }
 
 // RecordingRegistration хранит два разных хеша. Key вычисляем по ключу
@@ -55,7 +58,7 @@ type MetadataStore interface {
 	FileKey(ctx context.Context, meetingID int64) (FileKey, error)
 	// Status возвращает состояние расшифровки и выжимки или ErrMeetingNotFound.
 	Status(ctx context.Context, meetingID int64) (StatusRecord, error)
-	// List возвращает все встречи по убыванию даты создания и ID.
+	// List возвращает встречи с описаниями по убыванию даты создания и ID.
 	List(ctx context.Context) ([]StatusRecord, error)
 	// CompleteTask завершает текущую попытку и публикует ключ результата вместе с описанием.
 	CompleteTask(ctx context.Context, task worker.Task, result TaskResult) error

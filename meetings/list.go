@@ -3,14 +3,10 @@ package meetings
 import (
 	"bufio"
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
 // MeetingListItem содержит статус встречи и начало выжимки или расшифровки.
@@ -30,34 +26,16 @@ func (s *RecordingService) List(ctx context.Context) ([]MeetingListItem, error) 
 	}
 	items := make([]MeetingListItem, len(records))
 	for i, record := range records {
-		description, err := s.description(ctx, record)
-		if err != nil {
-			return nil, fmt.Errorf("read description for meeting %d: %w", record.MeetingID, err)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		description := record.Description
+		if record.DescriptionLimit > s.config.DescriptionLength {
+			description = shortenDescription([]rune(description), s.config.DescriptionLength)
 		}
 		items[i] = MeetingListItem{MeetingStatus: meetingStatus(record), Description: description}
 	}
 	return items, nil
-}
-
-func (s *RecordingService) description(ctx context.Context, record storage.StatusRecord) (string, error) {
-	var key storage.FileKey
-	switch {
-	case MeetingState(record.Summary.State) == StateSummarized:
-		key = record.Summary.ResultKey
-	case MeetingState(record.Transcription.State) == StateTranscribed:
-		key = record.Transcription.ResultKey
-	default:
-		return "", nil
-	}
-	file, err := s.config.Files.Open(ctx, key)
-	if errors.Is(err, storage.ErrFileNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	return descriptionLine(recordingReader{ctx, file}, s.config.DescriptionLength)
 }
 
 // Несколько пробелов и переносов подряд считаем за один пробел.
@@ -83,5 +61,12 @@ func descriptionLine(src io.Reader, limit int) (string, error) {
 		}
 		text = append(text, r)
 	}
-	return strings.TrimSpace(string(text[:limit-1])) + "…", nil
+	return shortenDescription(text, limit), nil
+}
+
+func shortenDescription(text []rune, limit int) string {
+	if len(text) <= limit {
+		return string(text)
+	}
+	return strings.TrimSpace(string(text[:limit-1])) + "…"
 }

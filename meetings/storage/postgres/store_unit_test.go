@@ -86,10 +86,11 @@ func TestClaimCommit(t *testing.T) {
 	}
 }
 
-func statusRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"id", "created_at", "original_key",
+func statusRows(extra ...string) *sqlmock.Rows {
+	columns := []string{"id", "created_at", "original_key",
 		"id", "attempt", "state", "state_changed_at", "error_message", "result_key",
-		"id", "attempt", "state", "state_changed_at", "error_message", "result_key"})
+		"id", "attempt", "state", "state_changed_at", "error_message", "result_key"}
+	return sqlmock.NewRows(append(columns, extra...))
 }
 
 func TestStatusReadsBothOperations(t *testing.T) {
@@ -115,9 +116,9 @@ func TestListDiscardsPartialRows(t *testing.T) {
 	created := time.Unix(1000, 0).UTC()
 	first, second := storage.FileKey{1}, storage.FileKey{2}
 	readErr := errors.New("connection lost")
-	rows := statusRows().
-		AddRow(42, created, second[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil).
-		AddRow(41, created, first[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil).
+	rows := statusRows("description", "description_limit").
+		AddRow(42, created, second[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil, "", 0).
+		AddRow(41, created, first[:], 0, 0, "", nil, "", nil, 0, 0, "", nil, "", nil, "", 0).
 		RowError(1, readErr)
 	mock.ExpectQuery("SELECT").WillReturnRows(rows).RowsWillBeClosed()
 	if got, err := NewMetadataStore(db).List(t.Context()); !errors.Is(err, readErr) || len(got) != 0 {
