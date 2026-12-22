@@ -168,3 +168,9 @@ node --test cmd/ui/*.test.mjs
 export TEST_POSTGRES_URL='postgres://meetings@127.0.0.1:5432/meetings_test?sslmode=disable'
 go test -count=1 -race -v ./meetings/storage/postgres
 ```
+
+## Документация
+
+- [Техническое задание](<docs/Техническое задание.md>)
+- [Презентация проекта (PDF)](<docs/Презентация проекта.pdf>)
+- [Идеи для дальнейшего развития](<docs/Идеи для дальнейшего развития.md>)
