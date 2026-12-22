@@ -123,7 +123,7 @@ func newLLMClient(get func(string) string) (llm.Client, error) {
 	case "gigachat":
 		var settings struct {
 			Temperature float64 `env:"GIGACHAT_TEMPERATURE"`
-			PartBytes   int     `env:"GIGACHAT_PART_BYTES" envDefault:"98304"`
+			PartBytes   int     `env:"GIGACHAT_PART_BYTES"`
 		}
 		if err := parseSettings(get, &settings); err != nil {
 			return nil, err

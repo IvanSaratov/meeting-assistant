@@ -33,13 +33,13 @@ type serverSettings struct {
 	ConnectTimeout    time.Duration `env:"DATABASE_CONNECT_TIMEOUT" envDefault:"5s"`
 	MaxOpenConns      int           `env:"DATABASE_MAX_OPEN_CONNS" envDefault:"10"`
 	RecordingMB       int64         `env:"RECORDING_MAX_MB" envDefault:"256"`
-	DescriptionLength int           `env:"MEETING_DESCRIPTION_LENGTH" envDefault:"160"`
+	DescriptionLength int           `env:"MEETING_DESCRIPTION_LENGTH"`
 	Concurrency       int           `env:"WORKER_CONCURRENCY" envDefault:"1"`
 	PollInterval      time.Duration `env:"WORKER_POLL_INTERVAL" envDefault:"1s"`
 	WorkerShutdown    time.Duration `env:"WORKER_SHUTDOWN_TIMEOUT" envDefault:"5s"`
 	CleanupTimeout    time.Duration `env:"WORKER_CLEANUP_TIMEOUT" envDefault:"1s"`
-	SpeechTimeout     time.Duration `env:"SPEECH_TIMEOUT" envDefault:"30m"`
-	LLMTimeout        time.Duration `env:"LLM_TIMEOUT" envDefault:"2m"`
+	SpeechTimeout     time.Duration `env:"SPEECH_TIMEOUT"`
+	LLMTimeout        time.Duration `env:"LLM_TIMEOUT"`
 	StatusPoll        time.Duration `env:"UI_STATUS_POLL_INTERVAL" envDefault:"1500ms"`
 	ListPoll          time.Duration `env:"UI_LIST_POLL_INTERVAL" envDefault:"4s"`
 }
