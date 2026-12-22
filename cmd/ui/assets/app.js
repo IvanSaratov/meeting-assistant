@@ -2,7 +2,7 @@ import './upload.js'
 import { setupPlayer, clearAudio } from './player.js'
 import { showResults } from './results.js'
 import { listMeetings, getStatus, processMeeting } from './api.js'
-import { selectedID, statusLabel, isBusy, operationChanged } from './meetings.js'
+import { selectedID, statusLabel, isBusy, listUpdate, operationChanged } from './meetings.js'
 
 const $ = selector => document.querySelector(selector)
 const mobile = matchMedia('(max-width: 760px)')
@@ -14,8 +14,11 @@ const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long' })
 const clock = new Intl.DateTimeFormat('ru', { timeStyle: 'short' })
 
 let current
-let timer
-let revision = 0
+let listTimer
+let listRevision = 0
+let statusTimer
+let statusRevision = 0
+let checkingStatus = false
 let sending = false
 let requestedView
 
@@ -73,7 +76,7 @@ function showList(list, id) {
     const preview = row.querySelector('p')
     preview.textContent = meeting.description || meeting.error_message || ''
     preview.hidden = !preview.textContent
-    showStatus(row.querySelector('.state'), meeting)
+    showStatus(row.querySelector('.state'), meeting.meeting_id === current?.meeting_id ? current : meeting)
     return row
   }))
 }
@@ -130,35 +133,36 @@ function showNotice(title, text, empty = false) {
 }
 
 async function loadList() {
-  if (sending) return
-  clearTimeout(timer)
-  const version = ++revision
+  clearTimeout(listTimer)
+  const version = ++listRevision
+  const statusVersion = statusRevision
   const refresh = $('#refresh-list')
   refresh.disabled = $('#retry-list').disabled = true
   try {
     const list = await listMeetings()
-    if (version !== revision) return
+    if (version !== listRevision) return
     const id = current?.meeting_id ?? selectedID(selection, list, mobile.matches)
     if (!list.length && id === null) {
       showNotice('Встреч пока нет', 'Загрузите первую запись, чтобы получить расшифровку и выжимку встречи.', true)
       return
     }
-    const selected = list.find(item => item.meeting_id === id)
-    if (id && !selected) throw new Error('Проверьте номер встречи в ссылке.')
+    // Пока карточка получает статус отдельно, список может вернуть более старые данные.
+    const keepStatus = sending || checkingStatus || statusTimer != null || statusVersion !== statusRevision
+    const { meeting, pollList } = listUpdate(list, id, keepStatus)
     $('#notice').hidden = true
     $('#list-error').hidden = true
     $('.workspace').hidden = false
     $('.workspace').classList.toggle('selected', selection !== null)
-    showList(list, id)
-    if (selected) {
-      const first = !current
-      showMeeting(selected)
-      if (first) $('#list [aria-current]')?.scrollIntoView({ block: 'nearest' })
+    const first = !current
+    if (meeting) {
+      showMeeting(meeting)
+      if (isBusy(meeting)) statusTimer = setTimeout(checkStatus, statusPollMs)
     }
-    if (selected && isBusy(selected)) timer = setTimeout(checkStatus, statusPollMs)
-    else if (list.some(isBusy)) timer = setTimeout(loadList, listPollMs)
+    showList(list, id)
+    if (first && meeting) $('#list [aria-current]')?.scrollIntoView({ block: 'nearest' })
+    if (pollList) listTimer = setTimeout(loadList, listPollMs)
   } catch (error) {
-    if (version !== revision) return
+    if (version !== listRevision) return
     if ($('.workspace').hidden) {
       showNotice('Не удалось открыть встречи', error.message)
       $('#all').hidden = selection === null
@@ -167,28 +171,40 @@ async function loadList() {
       $('#list-error').textContent = error.message
     }
   } finally {
-    $('#loading').hidden = true
-    refresh.disabled = sending
-    $('#retry-list').disabled = false
+    if (version === listRevision) {
+      $('#loading').hidden = true
+      refresh.disabled = sending
+      $('#retry-list').disabled = false
+    }
   }
+}
+
+function stopStatus() {
+  clearTimeout(statusTimer)
+  statusTimer = null
+  statusRevision++
+  checkingStatus = false
 }
 
 async function checkStatus() {
   if (!current || sending) return
-  clearTimeout(timer)
-  const version = ++revision
+  stopStatus()
+  checkingStatus = true
+  const version = statusRevision
   try {
     const status = await getStatus(current.meeting_id)
-    if (version !== revision || status.meeting_id !== current?.meeting_id) return
+    if (version !== statusRevision) return
     showMeeting(status)
     const badge = $('#list [aria-current] .state')
     if (badge) showStatus(badge, status)
-    if (isBusy(status)) timer = setTimeout(checkStatus, statusPollMs)
+    if (isBusy(status)) statusTimer = setTimeout(checkStatus, statusPollMs)
     else loadList()
   } catch (error) {
-    if (version !== revision) return
+    if (version !== statusRevision) return
     $('#status-error span').textContent = error.message
     $('#status-error').hidden = false
+  } finally {
+    if (version === statusRevision) checkingStatus = false
   }
 }
 
@@ -197,8 +213,7 @@ async function run(view, event) {
   const id = current.meeting_id
   requestedView = view
   sending = true
-  clearTimeout(timer)
-  revision++
+  stopStatus()
   $('#refresh-list').disabled = true
   $('#command-error').hidden = $('#status-error').hidden = true
   showCommands()
@@ -229,6 +244,7 @@ $('#retry-list').onclick = loadList
 mobile.onchange = () => {
   if (selection !== null) return
   if (mobile.matches) {
+    stopStatus()
     clearAudio()
     current = null
     $('article').hidden = true

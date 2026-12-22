@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { delivery, getStatus, listMeetings, processMeeting, readOriginal, readResult } from './assets/api.js'
-import { initialView, isBusy, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
+import { initialView, isBusy, listUpdate, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
+
+const uploaded = {
+  meeting_id: 42, created_at: '2026-01-01T10:00:00Z', state: 'uploaded',
+  transcription: { state: 'not_started' }, summary: { state: 'not_started' },
+}
 
 function safeMessage(err) {
   return err?.constructor === Error && err.message.trim() !== '' && !err.message.includes('private')
@@ -40,6 +45,30 @@ test('server and network errors never appear as empty lists or raw responses', a
   await assert.rejects(listMeetings(), err => safeMessage(err) && err.retryable)
 })
 
+test('reject the entire list if a meeting cannot be displayed', async t => {
+  const request = t.mock.method(globalThis, 'fetch')
+  for (const item of [
+    null, { ...uploaded, meeting_id: 0 }, { ...uploaded, created_at: 'private' },
+    { ...uploaded, state: '' }, { ...uploaded, transcription: null }, { ...uploaded, summary: {} },
+  ]) {
+    request.mock.mockImplementation(async () => Response.json([uploaded, item]))
+    await assert.rejects(listMeetings(), safeMessage)
+  }
+  request.mock.mockImplementation(async () => Response.json([uploaded]))
+  assert.deepEqual(await listMeetings(), [uploaded])
+})
+
+test('reject an incomplete status or a status for another meeting', async t => {
+  const request = t.mock.method(globalThis, 'fetch')
+  for (const status of [
+    { ...uploaded, meeting_id: 43 }, { ...uploaded, created_at: null },
+    { ...uploaded, summary: { state: 'private' } },
+  ]) {
+    request.mock.mockImplementation(async () => Response.json(status))
+    await assert.rejects(getStatus(42), safeMessage)
+  }
+})
+
 test('give WebKit the media type for M4A without changing the original bytes', async t => {
   const audio = new Blob(['\0\0\0 ftypM4A '], { type: 'application/octet-stream' })
   t.mock.method(globalThis, 'fetch', async () => new Response(audio))
@@ -52,7 +81,7 @@ test('status and original belong to the selected meeting and audio loading is ca
   const { signal } = new AbortController()
   const audio = new Uint8Array([0, 128, 255])
   t.mock.method(globalThis, 'fetch', async (path, options) => {
-    if (path === '/meetings/42/status') return Response.json({ meeting_id: 42 })
+    if (path === '/meetings/42/status') return Response.json(uploaded)
     assert.equal(path, '/meetings/42/original')
     assert.equal(options.signal, signal)
     return new Response(audio)
@@ -133,6 +162,16 @@ test('a queued or running operation keeps the meeting busy', () => {
     assert.ok(isBusy({ transcription: { state }, summary: idle }))
     assert.ok(isBusy({ transcription: { state: 'transcribed' }, summary: { state } }))
   }
+})
+
+test('the list keeps updating while another meeting is busy', () => {
+  const active = { ...uploaded, state: 'processing', transcription: { state: 'processing' } }
+  const other = { ...uploaded, meeting_id: 9, state: 'created', transcription: { state: 'created' } }
+  assert.deepEqual(listUpdate([active, other], 42, false), { meeting: active, pollList: true })
+  assert.deepEqual(listUpdate([active, other], 42, true), { meeting: null, pollList: true })
+  assert.equal(listUpdate([active, { ...uploaded, meeting_id: 9 }], 42, false).pollList, false)
+  assert.equal(listUpdate([uploaded, other], 42, false).pollList, true)
+  assert.equal(listUpdate([active], null, false).pollList, true)
 })
 
 test('processing chooses the explicit start and retry APIs', async t => {
