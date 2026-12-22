@@ -47,8 +47,11 @@ func (s *RecordingService) HandleTask(ctx context.Context, task worker.Task) err
 		processErr = err
 	}
 	if processErr != nil {
-		log.Error("task processing failed", "reason", safeFailureReason(task.Operation, processErr))
-		reason := failureReason(task.Operation, processErr)
+		reason := safeFailureReason(task.Operation, processErr)
+		log.Error("task processing failed", "reason", reason)
+		if message, ok := errors.AsType[TaskError](processErr); ok && strings.TrimSpace(message.Error()) != "" {
+			reason = message.Error()
+		}
 		err := s.config.Metadata.FailTask(ctx, task, reason)
 		if err != nil && !errors.Is(err, worker.ErrTaskNotActive) {
 			return fmt.Errorf("record failure of task %d: %w", task.ID, err)
@@ -125,16 +128,7 @@ func (s *RecordingService) processInput(ctx context.Context, record storage.Stat
 	return s.config.Speech.Transcribe(ctx, recordingReader{ctx, input})
 }
 
-func failureReason(operation worker.Operation, err error) string {
-	// В технической ошибке провайдера могут быть параметры запроса и токены.
-	var reason TaskError
-	if errors.As(err, &reason) && strings.TrimSpace(reason.Error()) != "" {
-		return reason.Error()
-	}
-	return safeFailureReason(operation, err)
-}
-
-// В лог попадают только известные сообщения, без текста ответа провайдера.
+// В лог пишем только известные сообщения. Ошибка провайдера может содержать параметры запроса и токены.
 func safeFailureReason(operation worker.Operation, err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
