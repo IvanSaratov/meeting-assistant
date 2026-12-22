@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { delivery, getStatus, listMeetings, processMeeting, readOriginal, readResult } from './assets/api.js'
-import { initialView, isBusy, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
+import { initialView, isBusy, listUpdate, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
 
 const uploaded = {
   meeting_id: 42, created_at: '2026-01-01T10:00:00Z', state: 'uploaded',
@@ -162,6 +162,16 @@ test('a queued or running operation keeps the meeting busy', () => {
     assert.ok(isBusy({ transcription: { state }, summary: idle }))
     assert.ok(isBusy({ transcription: { state: 'transcribed' }, summary: { state } }))
   }
+})
+
+test('the list keeps updating while another meeting is busy', () => {
+  const active = { ...uploaded, state: 'processing', transcription: { state: 'processing' } }
+  const other = { ...uploaded, meeting_id: 9, state: 'created', transcription: { state: 'created' } }
+  assert.deepEqual(listUpdate([active, other], 42, false), { meeting: active, pollList: true })
+  assert.deepEqual(listUpdate([active, other], 42, true), { meeting: null, pollList: true })
+  assert.equal(listUpdate([active, { ...uploaded, meeting_id: 9 }], 42, false).pollList, false)
+  assert.equal(listUpdate([uploaded, other], 42, false).pollList, true)
+  assert.equal(listUpdate([active], null, false).pollList, true)
 })
 
 test('processing chooses the explicit start and retry APIs', async t => {

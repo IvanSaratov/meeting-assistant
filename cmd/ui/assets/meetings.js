@@ -46,6 +46,15 @@ export function isBusy(meeting) {
   return [meeting.transcription, meeting.summary].some(op => ['created', 'processing'].includes(op.state))
 }
 
+export function listUpdate(list, id, keepStatus) {
+  const selected = list.find(item => item.meeting_id === id)
+  if (id && !selected) throw new Error('Проверьте номер встречи в ссылке.')
+  return {
+    meeting: keepStatus ? null : selected,
+    pollList: list.some(item => item !== selected && isBusy(item)),
+  }
+}
+
 export function operationChanged(before, after) {
   return before.state !== after.state || before.state_changed_at !== after.state_changed_at
 }
