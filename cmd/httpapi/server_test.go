@@ -31,9 +31,9 @@ func testListener(t *testing.T, addr string) net.Listener {
 }
 
 func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0", "RECORDING_MAX_MB": "1"}
-	get := func(name string) string { return env[name] }
-	cfg, err := loadConfig(get)
+	env := serverEnv()
+	env["RECORDING_MAX_MB"] = "1"
+	cfg, err := loadConfig(env.get)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +85,13 @@ func TestServeHandlesRequestsWhileWorkerBusy(t *testing.T) {
 		t.Fatalf("configured recording limit ignored, status=%d", resp.StatusCode)
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(cfg.http.shutdownTimeout + time.Second):
+		t.Fatal("server did not stop after cancellation")
 	}
 }
 

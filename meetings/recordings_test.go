@@ -11,6 +11,7 @@ import (
 	"testing/iotest"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
@@ -90,11 +91,39 @@ func recordingService(t *testing.T, cfg meetings.RecordingConfig) *meetings.Reco
 	return service
 }
 
+func TestNewRecordingServiceRejectsInvalidConfig(t *testing.T) {
+	for name, cfg := range map[string]meetings.RecordingConfig{
+		"speech without queue":    {Speech: speech.TestClient{}},
+		"negative speech timeout": {SpeechTimeout: -1},
+		"negative LLM timeout":    {LLMTimeout: -1},
+	} {
+		cfg.Files, cfg.Metadata = memoryFiles{}, &registrationProbe{}
+		if _, err := meetings.NewRecordingService(cfg); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func checkRecording(t *testing.T, service *meetings.RecordingService, id int64, want []byte) {
+	t.Helper()
+	file, err := service.OpenRecording(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("recording %d differs from the original", id)
+	}
+}
+
 func TestRecordingUsesConfiguredStores(t *testing.T) {
-	files := make(memoryFiles)
-	cfg := meetings.RecordingConfig{Files: files, Metadata: &registrationProbe{}}
+	cfg := meetings.RecordingConfig{Files: memoryFiles{}, Metadata: &registrationProbe{}}
 	first := recordingService(t, cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	body := []byte("opaque recording bytes")
 	id, err := first.AcceptRecording(ctx, "msg-1", bytes.NewReader(body))
@@ -107,35 +136,22 @@ func TestRecordingUsesConfiguredStores(t *testing.T) {
 	if _, err := second.OpenRecording(ctx, id); !errors.Is(err, storage.ErrFileNotFound) {
 		t.Fatalf("lookup in a different metadata store: expected ErrFileNotFound, got %v", err)
 	}
-	cfg.Files = make(memoryFiles)
+	cfg.Files = memoryFiles{}
 	independent := recordingService(t, cfg)
-	changed := bytes.Clone(body)
-	changed[0]++
-	if _, err := independent.AcceptRecording(ctx, "msg-1", bytes.NewReader(changed)); err != nil {
+	if _, err := independent.AcceptRecording(ctx, "msg-1", bytes.NewBufferString("another recording")); err != nil {
 		t.Fatalf("upload to independent stores: %v", err)
 	}
-	file, err := first.OpenRecording(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	got, err := io.ReadAll(file)
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("reading the recording from the original store: %v", err)
-	}
+	checkRecording(t, first, id, body)
 }
 
 func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
-	for _, after := range []bool{false, true} {
-		label := "before commit"
-		if after {
-			label = "after commit"
-		}
-		t.Run(label, func(t *testing.T) {
-			ctx := context.Background()
-			files := make(memoryFiles)
-			registry := &registrationProbe{failBefore: !after, failAfter: after}
-			cfg := meetings.RecordingConfig{Files: files, Metadata: registry}
+	for name, registry := range map[string]*registrationProbe{
+		"before commit": {failBefore: true},
+		"after commit":  {failAfter: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := meetings.RecordingConfig{Files: memoryFiles{}, Metadata: registry}
 			first := recordingService(t, cfg)
 
 			body := []byte("recording A")
@@ -143,8 +159,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 				t.Fatalf("expected a lost reply, got %v", err)
 			}
 			second := recordingService(t, cfg)
-			changed := []byte("recording B")
-			if _, err := second.AcceptRecording(ctx, "msg-1", bytes.NewReader(changed)); !errors.Is(err, storage.ErrFileConflict) {
+			if _, err := second.AcceptRecording(ctx, "msg-1", bytes.NewBufferString("recording B")); !errors.Is(err, storage.ErrFileConflict) {
 				t.Fatalf("changed recording after failure: expected ErrFileConflict, got %v", err)
 			}
 			if registry.calls != 1 {
@@ -154,15 +169,7 @@ func TestAcceptRecordingRecoversOriginalAndMeetingAfterFailure(t *testing.T) {
 			if err != nil || id != 1 || len(registry.registered) != 1 {
 				t.Fatalf("retry: id=%d, error %v", id, err)
 			}
-			file, err := second.OpenRecording(ctx, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := io.ReadAll(file)
-			file.Close()
-			if err != nil || !bytes.Equal(got, body) {
-				t.Fatalf("failed to recover original bytes: %v", err)
-			}
+			checkRecording(t, second, id, body)
 			newID, err := second.AcceptRecording(ctx, "msg-2", bytes.NewReader(body))
 			if err != nil || newID == id {
 				t.Fatalf("new delivery: id=%d, error %v", newID, err)
@@ -186,7 +193,7 @@ func TestAcceptRecordingValidatesBeforePublishing(t *testing.T) {
 		want error
 	}{
 		{bytes.NewReader(nil), meetings.ErrRecordingEmpty},
-		{io.MultiReader(bytes.NewReader(exact), bytes.NewBufferString("x")), meetings.ErrRecordingTooLarge},
+		{bytes.NewReader(append(exact, 'x')), meetings.ErrRecordingTooLarge},
 		{io.MultiReader(bytes.NewBufferString("partial recording"), iotest.ErrReader(broken)), broken},
 	} {
 		if _, err := service.AcceptRecording(ctx, "key", tc.body); !errors.Is(err, tc.want) {

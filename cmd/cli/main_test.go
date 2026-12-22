@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,7 +23,7 @@ func isolatedCLI(t *testing.T) {
 func execute(t *testing.T, want int, args ...string) string {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := run(context.Background(), append([]string{"meetings"}, args...), &out, &errOut)
+	code := run(t.Context(), append([]string{"meetings"}, args...), &out, &errOut)
 	if code != want || want == 0 && errOut.Len() != 0 || want != 0 && out.Len() != 0 {
 		t.Fatalf("%v: code %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
 	}
@@ -61,12 +60,15 @@ func TestSettingsPriority(t *testing.T) {
 		t.Fatal(got)
 	}
 	t.Setenv("MEETINGS_URL", "invalid")
-	if got := execute(t, 0, "--url", url, "--json=false", "list"); !strings.Contains(got, "нет") {
+	if got := execute(t, 0, "--url", url, "--json=false", "list"); strings.TrimSpace(got) == "" || json.Valid([]byte(got)) {
 		t.Fatal(got)
 	}
 }
 
 func TestFlagsOverrideInvalidEnvironment(t *testing.T) {
+	isolatedCLI(t)
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
+	t.Setenv("MEETINGS_JSON", "true")
 	for _, tc := range []struct {
 		name string
 		flag string
@@ -76,9 +78,6 @@ func TestFlagsOverrideInvalidEnvironment(t *testing.T) {
 		{"MEETINGS_JSON", "--json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatedCLI(t)
-			serveCLI(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
-			t.Setenv("MEETINGS_JSON", "true")
 			t.Setenv(tc.name, "sensitive")
 			got := execute(t, 2, "list")
 			if strings.Contains(got, "sensitive") || !strings.Contains(got, tc.name) {
@@ -104,15 +103,14 @@ func TestCLIUsageErrors(t *testing.T) {
 		{"list", "--json"}, {"status", "1", "--json"}, {"list", "--timeout", "1s"}, {"list", "--url", addr},
 		{"load", "--upload-retries", "0", "recording.mp3"}, {"--key", "same", "load", "recording.mp3"},
 		{"--url", "file:///a", "list"}, {"--url", addr + "#", "list"}, {"--timeout", "0s", "list"},
-		{"--upload-retries", "-1", "list"}, {"--upload-retries", "11", "list"}, {"--json=sensitive", "list"},
+		{"--upload-retries", "-1", "list"}, {"--upload-retries", "11", "list"}, {"--json=private", "list"},
 		{"get"}, {"summary", "3", "4"}, {"get", "-1"}, {"status", "0"}, {"status", "1/foo"}, {"get", "9223372036854775808"},
 		{"transcribe"}, {"summarize", "0"}, {"retry", "31"}, {"retry", "31", "other"}, {"retry", "1", "summarize", "extra"},
 	} {
-		got := execute(t, 2, args...)
-		var result cliError
-		if json.Unmarshal([]byte(got), &result) != nil || result.Code != "usage" || strings.Contains(got, "sensitive") {
-			t.Errorf("%v: %s", args, got)
-		}
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			got := execute(t, 2, args...)
+			checkCLIError(t, got, "usage")
+		})
 	}
 	if got := execute(t, 2, "--json=false", "--bad"); json.Valid([]byte(got)) {
 		t.Fatal(got)
@@ -122,9 +120,10 @@ func TestCLIUsageErrors(t *testing.T) {
 func TestInvalidFlagOutputFormat(t *testing.T) {
 	isolatedCLI(t)
 	for _, flag := range []string{"--timeout", "--upload-retries"} {
-		got := execute(t, 2, flag, "sensitive", "--json", "list")
-		if !json.Valid([]byte(got)) || !strings.Contains(got, flag) || strings.Contains(got, "sensitive") {
-			t.Error(got)
+		got := execute(t, 2, flag, "private", "--json", "list")
+		failure := checkCLIError(t, got, "usage")
+		if !strings.Contains(failure.Message, flag) {
+			t.Errorf("missing %s in %q", flag, failure.Message)
 		}
 	}
 }

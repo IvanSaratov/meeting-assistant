@@ -33,7 +33,8 @@ func TestStart(t *testing.T) {
 	transcribed.Transcription = storage.OperationRecord{TaskID: 73, State: "transcribed", ResultKey: transcript}
 	completed := transcribed
 	completed.Summary = storage.OperationRecord{TaskID: 74, State: "summarized", ResultKey: summary}
-	active := storage.StatusRecord{Transcription: storage.OperationRecord{TaskID: 73, State: "processing"}}
+	active := uploaded
+	active.Transcription = storage.OperationRecord{TaskID: 73, State: "processing"}
 	queued := transcribed
 	queued.Summary = storage.OperationRecord{TaskID: 74, State: "created"}
 	failed := transcribed
@@ -71,12 +72,6 @@ func TestStart(t *testing.T) {
 		{"missing saved result", "transcribe", transcribed, memoryFiles{}, withSpeech, 0, meetings.StartResult{}, storage.ErrFileNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := statusMetadata{read: func(_ context.Context, meetingID int64) (storage.StatusRecord, error) {
-				if meetingID != id {
-					t.Fatalf("read meeting %d, want %d", meetingID, id)
-				}
-				return tc.status, nil
-			}}
 			calls := 0
 			queue := startQueue{enqueue: func(meetingID int64, op worker.Operation) (int64, error) {
 				calls++
@@ -86,9 +81,9 @@ func TestStart(t *testing.T) {
 				return 75, nil
 			}}
 			cfg := tc.config
-			cfg.Metadata, cfg.Files, cfg.Queue = metadata, tc.files, queue
+			cfg.Metadata, cfg.Files, cfg.Queue = storedMeeting(tc.status), tc.files, queue
 			service := recordingService(t, cfg)
-			got, err := service.Start(context.Background(), id, tc.op)
+			got, err := service.Start(t.Context(), id, tc.op)
 			if got != tc.want || !errors.Is(err, tc.wantErr) || calls != tc.wantCalls {
 				t.Fatalf("got %+v, %v, %d calls; want %+v, %v, %d calls", got, err, calls, tc.want, tc.wantErr, tc.wantCalls)
 			}
@@ -119,27 +114,19 @@ func TestStartWhenAnotherRequestFinishesBeforeEnqueue(t *testing.T) {
 }
 
 func TestStartErrors(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	queueErr := errors.New("queue unavailable")
 	key := storage.FileKey{1}
-	cfg := meetings.RecordingConfig{
-		Files: memoryFiles{key: []byte("audio")}, Speech: speech.TestClient{},
-		Metadata: statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
-			if id != 42 {
-				return storage.StatusRecord{}, storage.ErrMeetingNotFound
-			}
-			return storage.StatusRecord{MeetingID: id, OriginalKey: key}, nil
+	service := recordingService(t, meetings.RecordingConfig{
+		Files:    memoryFiles{key: []byte("audio")},
+		Speech:   speech.TestClient{},
+		Metadata: storedMeeting(storage.StatusRecord{MeetingID: 42, OriginalKey: key}),
+		Queue: startQueue{enqueue: func(int64, worker.Operation) (int64, error) {
+			return 73, queueErr
 		}},
-	}
-	if _, err := meetings.NewRecordingService(cfg); err == nil {
-		t.Fatal("enabled processing without a queue")
-	}
-	cfg.Queue = startQueue{enqueue: func(int64, worker.Operation) (int64, error) {
-		return 73, queueErr
-	}}
-	service := recordingService(t, cfg)
+	})
 	for _, tc := range []struct {
 		ctx  context.Context
 		id   int64

@@ -20,15 +20,9 @@ func TestReadResult(t *testing.T) {
 		Transcription: storage.OperationRecord{State: "transcribed", ResultKey: storage.FileKey{1}},
 		Summary:       storage.OperationRecord{State: "summarized", ResultKey: storage.FileKey{2}},
 	}
-	metadata := statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
-		if id != record.MeetingID {
-			return storage.StatusRecord{}, storage.ErrMeetingNotFound
-		}
-		return record, nil
-	}}
 	files := memoryFiles{record.Transcription.ResultKey: []byte(transcript), record.Summary.ResultKey: []byte(summary)}
-	service := recordingService(t, meetings.RecordingConfig{Metadata: metadata, Files: files})
-	ctx := context.Background()
+	service := recordingService(t, meetings.RecordingConfig{Metadata: storedMeeting(record), Files: files})
+	ctx := t.Context()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	for _, tc := range []struct {
@@ -64,11 +58,9 @@ func TestReadResultUnavailable(t *testing.T) {
 		{"summarized", memoryFiles{}, storage.ErrFileNotFound},
 		{"summarized", interruptedResult{}, io.ErrUnexpectedEOF},
 	} {
-		metadata := statusMetadata{read: func(context.Context, int64) (storage.StatusRecord, error) {
-			return storage.StatusRecord{Summary: storage.OperationRecord{State: tc.state}}, nil
-		}}
-		service := recordingService(t, meetings.RecordingConfig{Metadata: metadata, Files: tc.files})
-		got, err := service.ReadResult(context.Background(), 42, worker.OperationSummarize)
+		record := storage.StatusRecord{MeetingID: 42, Summary: storage.OperationRecord{State: tc.state}}
+		service := recordingService(t, meetings.RecordingConfig{Metadata: storedMeeting(record), Files: tc.files})
+		got, err := service.ReadResult(t.Context(), 42, worker.OperationSummarize)
 		if got != "" || !errors.Is(err, tc.want) {
 			t.Errorf("state %q: got %q, %v; want no text and %v", tc.state, got, err, tc.want)
 		}

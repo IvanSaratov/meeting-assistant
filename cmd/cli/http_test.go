@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+func checkCLIError(t *testing.T, output, code string) cliError {
+	t.Helper()
+	var failure cliError
+	if json.Unmarshal([]byte(output), &failure) != nil || failure.Code != code ||
+		failure.Message == "" || strings.Contains(output, "private") {
+		t.Fatalf("expected a safe JSON error %q, got %s", code, output)
+	}
+	return failure
+}
+
 func TestTimeoutReadingBody(t *testing.T) {
 	isolatedCLI(t)
 	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -15,9 +25,8 @@ func TestTimeoutReadingBody(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	if got := execute(t, 1, "--timeout", "100ms", "--json", "list"); !strings.Contains(got, `"error":"timeout"`) {
-		t.Fatal(got)
-	}
+	got := execute(t, 1, "--timeout", "100ms", "--json", "list")
+	checkCLIError(t, got, "timeout")
 }
 
 func TestCLIResponseErrors(t *testing.T) {
@@ -53,10 +62,7 @@ func TestCLIResponseErrors(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 			got := execute(t, 1, strings.Fields(tc.command)...)
-			var result cliError
-			if json.Unmarshal([]byte(got), &result) != nil || result.Code != tc.code || strings.Contains(got, "private") {
-				t.Fatalf("HTTP %d %s: %s", tc.status, tc.body, got)
-			}
+			checkCLIError(t, got, tc.code)
 		})
 	}
 }

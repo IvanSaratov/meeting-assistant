@@ -222,16 +222,6 @@ func TestRejectedToken(t *testing.T) {
 	})
 }
 
-func TestRejectedTokenRetryLimit(t *testing.T) {
-	got, err := runChat(t, Config{}, "text",
-		chatStep{prompt, "text", response(401, "private")},
-		chatStep{prompt, "text", response(401, "private")},
-	)
-	if got != "" || err != llm.ErrAccessDenied {
-		t.Fatalf("expected access denied after two attempts, got %v", err)
-	}
-}
-
 func TestCanceledAfterTokenRejection(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

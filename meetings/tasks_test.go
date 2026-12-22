@@ -57,7 +57,10 @@ func (m *taskMetadata) Status(context.Context, int64) (storage.StatusRecord, err
 	return record, nil
 }
 
-func (m *taskMetadata) FailTask(_ context.Context, task worker.Task, reason string) error {
+func (m *taskMetadata) FailTask(ctx context.Context, task worker.Task, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.failed, m.reason = task, reason
 	return m.err
 }
@@ -124,7 +127,7 @@ func TestTaskLogsIdentifyProviderWithoutContent(t *testing.T) {
 			if event["meeting_id"] != 42.0 || event["task_id"] != 73.0 || event["operation"] != string(tc.op) || event["attempt"] != 2.0 {
 				t.Fatalf("missing task details: %v", event)
 			}
-			if event["msg"] == "provider called" && event["provider"] == tc.provider {
+			if event["level"] == "INFO" && event["provider"] == tc.provider {
 				called = true
 			}
 			if event["level"] == "ERROR" && event["reason"] != nil {
@@ -161,7 +164,9 @@ func TestTaskHandlerReopensInput(t *testing.T) {
 					}
 					calls++
 					if calls == 1 {
-						_, _ = io.CopyN(io.Discard, input, 2)
+						if _, err := io.CopyN(io.Discard, input, 2); err != nil {
+							t.Fatal(err)
+						}
 						return "", failure
 					}
 					return speech.TestClient{}.Transcribe(ctx, input)
@@ -244,7 +249,7 @@ func TestSummaryReleasesTranscriptBeforeCallingLLM(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	text := strings.Repeat("Первая строка.\n", 12000) + "Последняя строка.\n"
-	files := &listFile{Reader: strings.NewReader(text)}
+	files := &trackedFile{Reader: strings.NewReader(text)}
 	service, metadata := taskService(t, worker.OperationSummarize, meetings.RecordingConfig{
 		Files: files,
 		LLM: llmFunc(func(callCtx context.Context, got string) (string, error) {
@@ -336,12 +341,6 @@ func (slowFiles) Open(ctx context.Context, _ storage.FileKey) (io.ReadCloser, er
 }
 
 func TestTaskTimeout(t *testing.T) {
-	for _, cfg := range []meetings.RecordingConfig{{SpeechTimeout: -1}, {LLMTimeout: -1}} {
-		cfg.Files, cfg.Metadata = memoryFiles{}, &taskMetadata{}
-		if _, err := meetings.NewRecordingService(cfg); err == nil {
-			t.Fatalf("negative timeout accepted: %+v", cfg)
-		}
-	}
 	for _, tc := range []struct {
 		name  string
 		op    worker.Operation

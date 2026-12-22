@@ -3,6 +3,7 @@ package meetings_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
@@ -33,11 +34,11 @@ func TestRetryWithoutProviderOrQueue(t *testing.T) {
 		{storage.OperationRecord{TaskID: 73, State: "processing"}, meetings.StartResult{TaskID: 73}, nil},
 		{storage.OperationRecord{TaskID: 73, State: "summarized", ResultKey: key}, meetings.StartResult{Text: "выжимка"}, nil},
 	} {
-		metadata := statusMetadata{read: func(context.Context, int64) (storage.StatusRecord, error) {
-			return storage.StatusRecord{MeetingID: 42, Summary: tc.summary}, nil
-		}}
-		service := recordingService(t, meetings.RecordingConfig{Metadata: metadata, Files: memoryFiles{key: []byte("выжимка")}})
-		got, err := service.Retry(context.Background(), 42, worker.OperationSummarize)
+		service := recordingService(t, meetings.RecordingConfig{
+			Metadata: storedMeeting(storage.StatusRecord{MeetingID: 42, Summary: tc.summary}),
+			Files:    memoryFiles{key: []byte("выжимка")},
+		})
+		got, err := service.Retry(t.Context(), 42, worker.OperationSummarize)
 		if got != tc.want || !errors.Is(err, tc.wantErr) {
 			t.Errorf("retry with state %q: got %+v, %v; want %+v, %v", tc.summary.State, got, err, tc.want, tc.wantErr)
 		}
@@ -47,45 +48,49 @@ func TestRetryWithoutProviderOrQueue(t *testing.T) {
 func TestRetry(t *testing.T) {
 	original, transcript := storage.FileKey{1}, storage.FileKey{2}
 	failed := storage.OperationRecord{TaskID: 73, Attempt: 2, State: "failed"}
-	ready := storage.OperationRecord{TaskID: 72, Attempt: 3, State: "transcribed", ResultKey: transcript}
+	uploaded := storage.StatusRecord{MeetingID: 42, OriginalKey: original}
+	speechFailed := uploaded
+	speechFailed.Transcription = failed
+	summaryFailed := uploaded
+	summaryFailed.Transcription = storage.OperationRecord{TaskID: 72, Attempt: 3, State: "transcribed", ResultKey: transcript}
+	summaryFailed.Summary = failed
 	files := memoryFiles{original: []byte("audio"), transcript: []byte("текст")}
 	withSpeech := meetings.RecordingConfig{Speech: speech.TestClient{}}
 	withSummary := meetings.RecordingConfig{LLM: llm.TestClient{}}
 	for _, tc := range []struct {
-		name       string
-		op         worker.Operation
-		transcribe storage.OperationRecord
-		summary    storage.OperationRecord
-		files      memoryFiles
-		config     meetings.RecordingConfig
-		wantErr    error
+		name    string
+		op      worker.Operation
+		status  storage.StatusRecord
+		files   memoryFiles
+		config  meetings.RecordingConfig
+		wantErr error
 	}{
-		{"speech", "transcribe", failed, storage.OperationRecord{}, files, withSpeech, nil},
-		{"LLM", "summarize", ready, failed, memoryFiles{transcript: []byte("текст")}, withSummary, nil},
-		{"never started", "transcribe", storage.OperationRecord{}, storage.OperationRecord{}, files, withSpeech, meetings.ErrTaskNotStarted},
-		{"speech disabled", "transcribe", failed, storage.OperationRecord{}, files, withSummary, meetings.ErrProviderDisabled},
-		{"LLM disabled", "summarize", ready, failed, files, withSpeech, meetings.ErrProviderDisabled},
-		{"original missing", "transcribe", failed, storage.OperationRecord{}, nil, withSpeech, storage.ErrFileNotFound},
-		{"text missing", "summarize", ready, failed, memoryFiles{original: {}}, withSummary, storage.ErrFileNotFound},
+		{"speech", "transcribe", speechFailed, files, withSpeech, nil},
+		{"LLM", "summarize", summaryFailed, memoryFiles{transcript: []byte("текст")}, withSummary, nil},
+		{"never started", "transcribe", uploaded, files, withSpeech, meetings.ErrTaskNotStarted},
+		{"speech disabled", "transcribe", speechFailed, files, withSummary, meetings.ErrProviderDisabled},
+		{"LLM disabled", "summarize", summaryFailed, files, withSpeech, meetings.ErrProviderDisabled},
+		{"original missing", "transcribe", speechFailed, nil, withSpeech, storage.ErrFileNotFound},
+		{"text missing", "summarize", summaryFailed, memoryFiles{original: {}}, withSummary, storage.ErrFileNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.config
 			cfg.Files = tc.files
-			cfg.Metadata = statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
-				return storage.StatusRecord{MeetingID: id, OriginalKey: original, Transcription: tc.transcribe, Summary: tc.summary}, nil
-			}}
-			var retried worker.Task
+			cfg.Metadata = storedMeeting(tc.status)
+			var retried []worker.Task
 			cfg.Queue = retryQueue{retry: func(task worker.Task) error {
-				retried = task
+				retried = append(retried, task)
 				return nil
 			}}
-			got, err := recordingService(t, cfg).Retry(context.Background(), 42, tc.op)
-			var want worker.Task
+			got, err := recordingService(t, cfg).Retry(t.Context(), 42, tc.op)
+			var want meetings.StartResult
+			var tasks []worker.Task
 			if tc.wantErr == nil {
-				want = worker.Task{ID: failed.TaskID, MeetingID: 42, Operation: tc.op, Attempt: failed.Attempt}
+				want.TaskID = failed.TaskID
+				tasks = []worker.Task{{ID: failed.TaskID, MeetingID: 42, Operation: tc.op, Attempt: failed.Attempt}}
 			}
-			if !errors.Is(err, tc.wantErr) || got != (meetings.StartResult{TaskID: want.ID}) || retried != want {
-				t.Fatalf("got %+v, %v, retried %+v; want %v, task %+v", got, err, retried, tc.wantErr, want)
+			if !errors.Is(err, tc.wantErr) || got != want || !slices.Equal(retried, tasks) {
+				t.Fatalf("got %+v, %v, retried %+v, want %+v, %v, retries %+v", got, err, retried, want, tc.wantErr, tasks)
 			}
 		})
 	}

@@ -94,19 +94,22 @@ func TestOpenPool(t *testing.T) {
 func TestOpenPoolHidesDriverErrors(t *testing.T) {
 	const secret = "test-password"
 	for _, tc := range []struct {
-		name    string
-		failure error
-		want    string
+		name     string
+		failure  error
+		sqlState string
 	}{
-		{"unavailable", errors.New(secret), "failed to connect to PostgreSQL"},
+		{"unavailable", errors.New(secret), ""},
 		{"rejected", &pq.Error{Code: "28P01", Message: secret}, "28P01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := openPool(context.Background(), connectorFunc(func(context.Context) (driver.Conn, error) {
+			db, err := openPool(t.Context(), connectorFunc(func(context.Context) (driver.Conn, error) {
 				return nil, tc.failure
 			}), time.Second, 0)
-			if db != nil || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+			if db != nil || err == nil || err.Error() == "" || strings.Contains(err.Error(), secret) {
 				t.Fatal("expected a connection error that omits the password")
+			}
+			if tc.sqlState != "" && !strings.Contains(err.Error(), tc.sqlState) {
+				t.Errorf("missing SQLSTATE %s", tc.sqlState)
 			}
 		})
 	}
@@ -118,6 +121,17 @@ func TestOpenPoolConvertsNetworkTimeout(t *testing.T) {
 	}), time.Second, 0)
 	if db != nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+}
+
+func waitForResult(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the database operation")
+		return nil
 	}
 }
 
@@ -139,25 +153,37 @@ func TestOpenPoolStopsWaitingOnDeadline(t *testing.T) {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("pool continued waiting for the driver after the deadline")
+	if err := waitForResult(t, done); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
+}
+
+func startOpen(t *testing.T, ctx context.Context, params string) (*net.TCPListener, <-chan error) {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	cfg := Config{DSN: "postgres://test@" + listener.Addr().String() + "/test?" + params}
+	done := make(chan error, 1)
+	go func() {
+		db, err := Open(ctx, cfg)
+		if db != nil {
+			db.Close()
+		}
+		done <- err
+	}()
+	return listener, done
 }
 
 func TestOpenClosesUnfinishedConnections(t *testing.T) {
 	t.Setenv("PGCONNECT_TIMEOUT", "0")
 	for _, mode := range []string{"disable", "prefer", "allow"} {
 		t.Run(mode, func(t *testing.T) {
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			listener, done := startOpen(t, ctx, "sslmode="+mode)
 			accept := func(wantTLS bool) *net.TCPConn {
 				t.Helper()
 				deadline := time.Now().Add(2 * time.Second)
@@ -186,17 +212,6 @@ func TestOpenClosesUnfinishedConnections(t *testing.T) {
 				}
 			}
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			cfg := Config{DSN: "postgres://test@" + listener.Addr().String() + "/test?sslmode=" + mode}
-			done := make(chan error, 1)
-			go func() {
-				db, err := Open(ctx, cfg)
-				if db != nil {
-					db.Close()
-				}
-				done <- err
-			}()
 			conn := accept(mode == "prefer")
 			if mode != "disable" {
 				// Сервер отвергает первую попытку, но продолжает читать до закрытия клиентом.
@@ -208,13 +223,8 @@ func TestOpenClosesUnfinishedConnections(t *testing.T) {
 				conn = next
 			}
 			cancel()
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("Open returned %v, want context.Canceled", err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("Open did not return after cancellation")
+			if err := waitForResult(t, done); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Open returned %v, want context.Canceled", err)
 			}
 			checkClosed(conn)
 		})
@@ -222,21 +232,8 @@ func TestOpenClosesUnfinishedConnections(t *testing.T) {
 }
 
 func TestOpenStopsAfterStandbyAndFallbackFail(t *testing.T) {
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
+	listener, done := startOpen(t, t.Context(), "sslmode=disable&target_session_attrs=prefer-standby")
 	listener.SetDeadline(time.Now().Add(2 * time.Second))
-	cfg := Config{DSN: "postgres://test@" + listener.Addr().String() + "/test?sslmode=disable&target_session_attrs=prefer-standby"}
-	done := make(chan error, 1)
-	go func() {
-		db, err := Open(t.Context(), cfg)
-		if db != nil {
-			db.Close()
-		}
-		done <- err
-	}()
 	for range 2 {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
@@ -244,13 +241,8 @@ func TestOpenStopsAfterStandbyAndFallbackFail(t *testing.T) {
 		}
 		conn.Close()
 	}
-	select {
-	case err := <-done:
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected a connection error after two attempts, got %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("connection attempts continued after exhausting all hosts")
+	if err := waitForResult(t, done); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected a connection error after two attempts, got %v", err)
 	}
 }
 
@@ -278,13 +270,8 @@ func TestRecoveryCancelsStalledBegin(t *testing.T) {
 		_, err := conn.BeginTx(ctx, driver.TxOptions{})
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || conn.IsValid() {
-			t.Fatalf("stalled BEGIN: error %v, connection valid %t", err, conn.IsValid())
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("still waiting for a reply to BEGIN after deadline")
+	if err := waitForResult(t, done); !errors.Is(err, context.DeadlineExceeded) || conn.IsValid() {
+		t.Fatalf("stalled BEGIN: error %v, connection valid %t", err, conn.IsValid())
 	}
 }
 

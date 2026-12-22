@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ type listMetadata struct {
 }
 
 func (m listMetadata) List(context.Context) ([]storage.StatusRecord, error) {
-	return m.records, m.err
+	return slices.Clone(m.records), m.err
 }
 
 func TestList(t *testing.T) {
@@ -31,19 +32,19 @@ func TestList(t *testing.T) {
 		{MeetingID: 4, CreatedAt: created},
 		{MeetingID: 3, CreatedAt: created, Transcription: transcript, Summary: summary, Description: "Обсудили план.", DescriptionLimit: 160},
 		{MeetingID: 2, CreatedAt: created, Transcription: transcript, Summary: failed, Description: "Запись встречи…", DescriptionLimit: 15},
-		{MeetingID: 1, CreatedAt: created, Transcription: storage.OperationRecord{State: "transcribed", ResultKey: storage.FileKey{3}}},
+		{MeetingID: 1, CreatedAt: created, Transcription: transcript},
 	}
-	files := &listFile{Reader: strings.NewReader("")}
+	files := &trackedFile{Reader: strings.NewReader("")}
 	service := recordingService(t, meetings.RecordingConfig{Metadata: listMetadata{records: records}, Files: files})
-	got, err := service.List(context.Background())
+	got, err := service.List(t.Context())
 	if err != nil || len(got) != len(records) {
 		t.Fatalf("List returned %d meetings, %v", len(got), err)
 	}
 	states := []meetings.MeetingState{meetings.StateUploaded, meetings.StateCompleted, meetings.StateFailed, meetings.StateTranscribed}
-	descriptions := []string{"", "Обсудили план.", "Запись встречи…", ""}
 	for i, item := range got {
-		if item.MeetingID != records[i].MeetingID || item.CreatedAt != created || item.State != states[i] || item.Description != descriptions[i] {
-			t.Errorf("meeting %d: got %+v; want state %s, description %q", records[i].MeetingID, item, states[i], descriptions[i])
+		record := records[i]
+		if item.MeetingID != record.MeetingID || item.CreatedAt != created || item.State != states[i] || item.Description != record.Description {
+			t.Errorf("meeting %d: got %+v, want state %s, description %q", record.MeetingID, item, states[i], record.Description)
 		}
 	}
 	if got[2].ErrorMessage != failed.ErrorMessage || got[2].Transcription.State != meetings.StateTranscribed {
@@ -54,19 +55,19 @@ func TestList(t *testing.T) {
 	}
 }
 
-type listFile struct {
+type trackedFile struct {
 	storage.FileStore
 	*strings.Reader
 	opened bool
 	closed bool
 }
 
-func (f *listFile) Open(context.Context, storage.FileKey) (io.ReadCloser, error) {
+func (f *trackedFile) Open(context.Context, storage.FileKey) (io.ReadCloser, error) {
 	f.opened = true
 	return f, nil
 }
 
-func (f *listFile) Close() error {
+func (f *trackedFile) Close() error {
 	f.closed = true
 	return nil
 }

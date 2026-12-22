@@ -95,10 +95,9 @@ func TestLoadErrors(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("unexpected upload")
 	}
-	var failure cliError
 	got := execute(t, 1, "--json", "load", path)
-	if err := json.Unmarshal([]byte(got), &failure); err != nil || failure.Code != "network" || failure.Key == "" || calls.Load() != 2 {
-		t.Fatal(got)
+	if failure := checkCLIError(t, got, "network"); failure.Key == "" || calls.Load() != 2 {
+		t.Fatalf("got %s after %d requests", got, calls.Load())
 	}
 }
 
@@ -125,9 +124,7 @@ func TestLoadResponseErrors(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 			got := execute(t, 1, "--json", "load", "--key", "same", path)
-			var failure cliError
-			if json.Unmarshal([]byte(got), &failure) != nil || failure.Code != tc.code || failure.Key != "same" ||
-				failure.Message == "" || strings.Contains(got, "private") || calls.Load() != 1 {
+			if failure := checkCLIError(t, got, tc.code); failure.Key != "same" || calls.Load() != 1 {
 				t.Fatalf("got %s after %d requests", got, calls.Load())
 			}
 		})

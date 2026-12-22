@@ -65,6 +65,10 @@ func TestFileKey(t *testing.T) {
 	}
 }
 
+func taskRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"})
+}
+
 func TestClaimCommit(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -77,7 +81,7 @@ func TestClaimCommit(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery("UPDATE processing_tasks").
 			WithArgs(meetings.StateCreated, meetings.StateProcessing).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "meeting_id", "operation", "attempt"}).AddRow(73, 42, "summarize", 2))
+			WillReturnRows(taskRows().AddRow(73, 42, "summarize", 2))
 		mock.ExpectCommit().WillReturnError(tc.err)
 		task, ok, err := NewMetadataStore(db).Claim(t.Context())
 		if task != tc.want || ok != (tc.err == nil) || !errors.Is(err, tc.err) {

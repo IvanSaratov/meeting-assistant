@@ -15,6 +15,10 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/speech/whispercpp"
 )
 
+type testEnv map[string]string
+
+func (env testEnv) get(name string) string { return env[name] }
+
 func TestReadEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")
 	t.Setenv("HTTP_ADDR", ":9090")
@@ -45,12 +49,8 @@ func TestReadEnv(t *testing.T) {
 }
 
 func TestConfigDefaults(t *testing.T) {
-	cfg, err := loadConfig(func(name string) string {
-		if name == "DATABASE_URL" {
-			return "host=test"
-		}
-		return ""
-	})
+	env := testEnv{"DATABASE_URL": "host=test", "RECORDING_MAX_BYTES": "private"}
+	cfg, err := loadConfig(env.get)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,17 +59,13 @@ func TestConfigDefaults(t *testing.T) {
 		cfg.database.DSN != "host=test" || cfg.recordings.Speech != nil || cfg.recordings.LLM != nil {
 		t.Fatal("unexpected defaults")
 	}
-}
-
-func TestLegacyRecordingLimitIgnored(t *testing.T) {
-	values := map[string]string{"DATABASE_URL": "host=test", "RECORDING_MAX_BYTES": "private"}
-	if _, err := loadConfig(func(name string) string { return values[name] }); err != nil {
-		t.Fatalf("unexpected error for retired setting: %v", err)
+	if cfg.recordings.MaxBytes != 256<<20 {
+		t.Fatalf("expected default limit despite retired RECORDING_MAX_BYTES, got %d", cfg.recordings.MaxBytes)
 	}
 }
 
 func TestConfigOverrides(t *testing.T) {
-	env := map[string]string{
+	env := testEnv{
 		"DATABASE_URL": "host=test", "PGPASSWORD": "test-pass",
 		"DATABASE_MAX_OPEN_CONNS": "7", "DATABASE_CONNECT_TIMEOUT": "8s",
 		"WORKER_CONCURRENCY": "2", "WORKER_POLL_INTERVAL": "250ms", "WORKER_SHUTDOWN_TIMEOUT": "20s",
@@ -78,8 +74,7 @@ func TestConfigOverrides(t *testing.T) {
 		"SPEECH_TIMEOUT": "32m", "LLM_TIMEOUT": "45s",
 		"SPEECH_PROVIDER": "test", "LLM_PROVIDER": "test",
 	}
-	get := func(name string) string { return env[name] }
-	cfg, err := loadConfig(get)
+	cfg, err := loadConfig(env.get)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,22 +96,21 @@ func TestLargeDescriptionLength(t *testing.T) {
 	if strconv.IntSize == 32 {
 		t.Skip("value does not fit in an int")
 	}
-	values := map[string]string{"DATABASE_URL": "host=test", "MEETING_DESCRIPTION_LENGTH": "2147483648"}
-	cfg, err := loadConfig(func(name string) string { return values[name] })
+	env := testEnv{"DATABASE_URL": "host=test", "MEETING_DESCRIPTION_LENGTH": "2147483648"}
+	cfg, err := loadConfig(env.get)
 	if err != nil || int64(cfg.recordings.DescriptionLength) != 1<<31 {
 		t.Fatalf("unexpected description length %d, error %v", cfg.recordings.DescriptionLength, err)
 	}
 }
 
 func TestProviderConfig(t *testing.T) {
-	env := map[string]string{
+	env := testEnv{
 		"DATABASE_URL": "host=test", "SPEECH_PROVIDER": "whispercpp", "LLM_PROVIDER": "gigachat",
 		"WHISPER_BINARY": "whisper-cli", "WHISPER_MODEL": "model.bin", "WHISPER_LANGUAGE": "en",
 		"GIGACHAT_AUTHORIZATION_KEY": "test", "GIGACHAT_SCOPE": "GIGACHAT_API_B2B",
 		"GIGACHAT_TEMPERATURE": "0.4", "GIGACHAT_PART_BYTES": "65536",
 	}
-	get := func(name string) string { return env[name] }
-	cfg, err := loadConfig(get)
+	cfg, err := loadConfig(env.get)
 	if err != nil || cfg.recordings.Speech != (whispercpp.Client{Binary: "whisper-cli", Model: "model.bin", Language: "en"}) {
 		t.Fatal("expected configured whisper.cpp")
 	}
@@ -131,13 +125,13 @@ func TestProviderConfig(t *testing.T) {
 	env["LLM_PROVIDER"] = "off"
 	env["GIGACHAT_ROOT_CA_PEM"] = "invalid"
 	env["GIGACHAT_TEMPERATURE"] = "invalid"
-	cfg, err = loadConfig(get)
+	cfg, err = loadConfig(env.get)
 	want := gigaam.Client{Binary: "transcribe", Model: "v4_ctc", Device: "cpu", CacheDir: "cache"}
 	if err != nil || cfg.recordings.Speech != want || cfg.recordings.LLM != nil {
 		t.Fatal("expected configured GigaAM and disabled LLM")
 	}
 	env["SPEECH_PROVIDER"] = "off"
-	cfg, err = loadConfig(get)
+	cfg, err = loadConfig(env.get)
 	if err != nil || cfg.recordings.Speech != nil {
 		t.Fatal("expected disabled speech recognition")
 	}
@@ -164,7 +158,7 @@ func TestConfigErrorsHideValues(t *testing.T) {
 		{"GIGACHAT_PART_BYTES", "0"}, {"GIGACHAT_PART_BYTES", "1"},
 		{"GIGAAM_DEVICE", "private"}, {"GIGAAM_MODEL", "/private/model"},
 	} {
-		env := map[string]string{
+		env := testEnv{
 			"DATABASE_URL": "host=test", "SPEECH_PROVIDER": "whispercpp", "LLM_PROVIDER": "gigachat",
 			"WHISPER_BINARY": "whisper-cli", "WHISPER_MODEL": "model.bin", "GIGACHAT_AUTHORIZATION_KEY": "private",
 		}
@@ -173,7 +167,7 @@ func TestConfigErrorsHideValues(t *testing.T) {
 			env["GIGAAM_BINARY"] = "transcribe"
 		}
 		env[tc.name] = tc.value
-		_, err := loadConfig(func(name string) string { return env[name] })
+		_, err := loadConfig(env.get)
 		if err == nil || !strings.Contains(err.Error(), tc.name) || strings.Contains(err.Error(), "private") {
 			t.Errorf("expected safe configuration error naming %s", tc.name)
 		}

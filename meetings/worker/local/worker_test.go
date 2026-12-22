@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
@@ -59,6 +60,17 @@ func waitForExit(t *testing.T, done <-chan error, want error) {
 	}
 }
 
+func finishHandler(t *testing.T, release chan<- struct{}, done <-chan error, want error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before the handler exited: %v", err)
+	default:
+	}
+	release <- struct{}{}
+	waitForExit(t, done, want)
+}
+
 func startWorker(t *testing.T, q worker.TaskQueue, handle func(context.Context, worker.Task) error, cfg local.Config) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	w, err := local.NewWorker(q, handle, cfg)
@@ -75,18 +87,14 @@ func TestNewWorkerConfiguration(t *testing.T) {
 		return worker.Task{}, false, nil
 	})
 	handle := func(context.Context, worker.Task) error { return nil }
-	valid := local.Config{}
-	if w, err := local.NewWorker(empty, handle, valid); w == nil || err != nil {
-		t.Fatalf("NewWorker with default settings returned %v, %v", w, err)
-	}
 	for _, tc := range []struct {
 		name   string
 		cfg    local.Config
 		queue  worker.TaskQueue
 		handle func(context.Context, worker.Task) error
 	}{
-		{"missing_queue", valid, nil, handle},
-		{"missing_handler", valid, empty, nil},
+		{"missing_queue", local.Config{}, nil, handle},
+		{"missing_handler", local.Config{}, empty, nil},
 		{"negative_limit", local.Config{Concurrency: -1}, empty, handle},
 		{"negative_interval", local.Config{PollInterval: -1}, empty, handle},
 		{"negative_shutdown_timeout", local.Config{ShutdownTimeout: -1}, empty, handle},
@@ -160,30 +168,30 @@ func checkWorkerCapacity(t *testing.T, cfg local.Config, limit int32) {
 }
 
 func TestWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
-	const interval = 20 * time.Millisecond
-	task := worker.Task{ID: 9, MeetingID: 7, Operation: worker.OperationSummarize}
-	var firstPoll time.Time
-	queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
-		if firstPoll.IsZero() {
-			firstPoll = time.Now()
-			return worker.Task{}, false, nil
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 20 * time.Millisecond
+		task := worker.Task{ID: 9, MeetingID: 7, Operation: worker.OperationSummarize}
+		polls := 0
+		queue := queueFunc(func(context.Context) (worker.Task, bool, error) {
+			polls++
+			if polls == 1 {
+				return worker.Task{}, false, nil
+			}
+			return task, true, nil
+		})
+		stop := errors.New("task received")
+		start := time.Now()
+		_, done := startWorker(t, queue, func(_ context.Context, got worker.Task) error {
+			if got != task {
+				t.Errorf("unexpected task after an empty poll: %+v", got)
+			}
+			return stop
+		}, local.Config{PollInterval: interval})
+		waitForExit(t, done, stop)
+		if elapsed := time.Since(start); polls != 2 || elapsed != interval {
+			t.Fatalf("got %d polls in %v, want two polls in %v", polls, elapsed, interval)
 		}
-		if elapsed := time.Since(firstPoll); elapsed < interval {
-			t.Errorf("polled again after %v, want at least %v", elapsed, interval)
-		}
-		return task, true, nil
 	})
-	started := make(chan worker.Task, 1)
-	cancel, done := startWorker(t, queue, func(ctx context.Context, task worker.Task) error {
-		started <- task
-		<-ctx.Done()
-		return ctx.Err()
-	}, local.Config{Concurrency: 1, PollInterval: interval})
-	if got := receive(t, started); got != task {
-		t.Errorf("unexpected task after an empty poll: %+v", got)
-	}
-	cancel()
-	waitForExit(t, done, context.Canceled)
 }
 
 func TestWorkerCancelsEmptyQueueWait(t *testing.T) {
@@ -234,36 +242,31 @@ func TestShutdownFinishesClaimedTasksWithoutTakingMore(t *testing.T) {
 }
 
 func TestShutdownCancelsOverdueTaskAndWaitsForExit(t *testing.T) {
-	const timeout = 30 * time.Millisecond
-	var claims atomic.Int32
-	started := make(chan struct{})
-	stopping := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	cancel, done := startWorker(t, busyQueue(&claims), func(ctx context.Context, task worker.Task) error {
-		close(started)
-		<-ctx.Done()
-		close(stopping)
-		<-release
-		return ctx.Err()
-	}, local.Config{ShutdownTimeout: timeout})
-	receive(t, started)
-	before := time.Now()
-	cancel()
-	receive(t, stopping)
-	if elapsed := time.Since(before); elapsed < timeout {
-		t.Fatalf("task canceled after %v, want at least %v", elapsed, timeout)
-	}
-	select {
-	case err := <-done:
-		t.Fatalf("worker returned before handler exit: %v", err)
-	default:
-	}
-	release <- struct{}{}
-	waitForExit(t, done, worker.ErrShutdownTimeout)
-	if n := claims.Load(); n != 1 {
-		t.Fatalf("claimed %d tasks, want 1", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 30 * time.Millisecond
+		var claims atomic.Int32
+		started := make(chan context.Context, 1)
+		release := make(chan struct{}, 1)
+		defer close(release)
+		cancel, done := startWorker(t, busyQueue(&claims), func(ctx context.Context, _ worker.Task) error {
+			started <- ctx
+			<-ctx.Done()
+			<-release
+			return ctx.Err()
+		}, local.Config{ShutdownTimeout: timeout})
+		taskCtx := receive(t, started)
+		before := time.Now()
+		cancel()
+		receive(t, taskCtx.Done())
+		if elapsed := time.Since(before); elapsed != timeout {
+			t.Fatalf("task canceled after %v, want %v", elapsed, timeout)
+		}
+		synctest.Wait()
+		finishHandler(t, release, done, worker.ErrShutdownTimeout)
+		if n := claims.Load(); n != 1 {
+			t.Fatalf("claimed %d tasks, want 1", n)
+		}
+	})
 }
 
 func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
@@ -307,13 +310,7 @@ func TestRunWaitsForActiveHandlerOnError(t *testing.T) {
 				// не должна скрывать причину остановки.
 				cancel()
 			}
-			select {
-			case err := <-done:
-				t.Fatalf("Run returned before the handler exited: %v", err)
-			default:
-			}
-			release <- struct{}{}
-			waitForExit(t, done, failure)
+			finishHandler(t, release, done, failure)
 			if n := claims.Load(); n != 2 {
 				t.Fatalf("queue polled %d times, want 2", n)
 			}

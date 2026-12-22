@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { delivery, getStatus, listMeetings, processMeeting, readOriginal, readResult } from './assets/api.js'
 import { initialView, isBusy, operationChanged, selectedID, statusLabel, timecode } from './assets/meetings.js'
 
+function safeMessage(err) {
+  return err?.constructor === Error && err.message.trim() !== '' && !err.message.includes('private')
+}
+
 test('selection is addressable and defaults to the latest meeting on desktop', () => {
   const list = [{ meeting_id: 42 }, { meeting_id: 9 }]
   assert.equal(selectedID(null, list, false), 42)
@@ -11,7 +15,7 @@ test('selection is addressable and defaults to the latest meeting on desktop', (
   assert.equal(selectedID('1', list, false), 1)
   assert.equal(selectedID(null, [], false), null)
   for (const id of ['0', '../other', '1.5', '9223372036854775808']) {
-    assert.throws(() => selectedID(id, list, false), /номер встречи/)
+    assert.throws(() => selectedID(id, list, false), safeMessage)
   }
 })
 
@@ -29,11 +33,11 @@ test('list distinguishes the two processing operations', () => {
 
 test('server and network errors never appear as empty lists or raw responses', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 500 }))
-  await assert.rejects(listMeetings(), /Сервер/)
+  await assert.rejects(listMeetings(), err => safeMessage(err) && !err.retryable)
   fetch.mock.mockImplementation(async () => Response.json({}))
-  await assert.rejects(listMeetings())
+  await assert.rejects(listMeetings(), safeMessage)
   fetch.mock.mockImplementation(async () => { throw new TypeError('private') })
-  await assert.rejects(listMeetings(), /соединение/)
+  await assert.rejects(listMeetings(), err => safeMessage(err) && err.retryable)
 })
 
 test('give WebKit the media type for M4A without changing the original bytes', async t => {
@@ -57,7 +61,7 @@ test('status and original belong to the selected meeting and audio loading is ca
   const recording = await readOriginal(42, signal)
   assert.deepEqual(new Uint8Array(await recording.arrayBuffer()), audio)
   fetch.mock.mockImplementation(async () => new Response('private', { status: 404 }))
-  await assert.rejects(readOriginal(42, signal), err => /запись/i.test(err.message) && !err.message.includes('private'))
+  await assert.rejects(readOriginal(42, signal), err => safeMessage(err) && /запись/i.test(err.message))
 })
 
 test('upload keeps the original bytes and key after a lost response and a database outage', async t => {
@@ -73,8 +77,8 @@ test('upload keeps the original bytes and key after a lost response and a databa
     if (keys.length === 2) return Response.json({ error: 'database_unavailable', detail: 'private' }, { status: 503 })
     return Response.json({ meeting_id: 42 })
   })
-  await assert.rejects(upload(), /соединение/)
-  await assert.rejects(upload(), { message: 'База данных временно недоступна. Повторите позже.' })
+  await assert.rejects(upload(), { retryable: true })
+  await assert.rejects(upload(), err => safeMessage(err) && err.retryable && /база данных/i.test(err.message))
   assert.equal(await upload(), 42)
   await delivery(file)()
   assert.ok(keys[0])
@@ -87,9 +91,9 @@ test('upload explains local errors and server rejections', async t => {
   assert.throws(() => delivery(new File([], 'x')), /пуст/)
   const upload = delivery(new File(['a'], 'x'))
   t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 413 }))
-  await assert.rejects(upload(), /размер/i)
+  await assert.rejects(upload(), err => safeMessage(err) && /размер/i.test(err.message))
   fetch.mock.mockImplementation(async () => Response.json({}))
-  await assert.rejects(upload(), /номер встречи/)
+  await assert.rejects(upload(), safeMessage)
 })
 
 test('keep a completed transcript available after a summary failure', () => {
@@ -98,11 +102,14 @@ test('keep a completed transcript available after a summary failure', () => {
   assert.equal(statusLabel(meeting), 'Ошибка выжимки')
 })
 
-test('open the summary when started and format the audio timeline', () => {
+test('open the summary when started', () => {
   assert.equal(initialView({ summary: { state: 'not_started' } }), 'transcription')
   for (const state of ['summarized', 'processing', 'failed']) {
     assert.equal(initialView({ summary: { state } }), 'summary')
   }
+})
+
+test('format the audio timeline', () => {
   assert.equal(timecode(0), '0:00')
   assert.equal(timecode(7355.9), '2:02:35')
 })
@@ -116,29 +123,33 @@ test('results retain every character and reject an HTML response', async t => {
   })
   assert.equal(await readResult(42, 'transcription'), long)
   assert.equal(await readResult(42, 'summary'), 'итог')
-  await assert.rejects(readResult(41, 'summary'), /ответ/)
+  await assert.rejects(readResult(41, 'summary'), safeMessage)
+})
+
+test('a queued or running operation keeps the meeting busy', () => {
+  const idle = { state: 'not_started' }
+  assert.equal(isBusy({ transcription: idle, summary: idle }), false)
+  for (const state of ['created', 'processing']) {
+    assert.ok(isBusy({ transcription: { state }, summary: idle }))
+    assert.ok(isBusy({ transcription: { state: 'transcribed' }, summary: { state } }))
+  }
 })
 
 test('processing chooses the explicit start and retry APIs', async t => {
   const meeting = { meeting_id: 19, transcription: { state: 'not_started' }, summary: { state: 'not_started' } }
   const paths = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
-    paths.push([options.method, path])
+    paths.push(options.method + ' ' + path)
     return Response.json({ task_id: 23 }, { status: 202 })
   })
-  assert.equal(isBusy(meeting), false)
   await processMeeting(meeting, 'transcription')
-  for (const state of ['created', 'processing']) {
-    meeting.transcription.state = state
-    assert.ok(isBusy(meeting))
-  }
   meeting.transcription.state = 'failed'
   await processMeeting(meeting, 'transcription')
   meeting.transcription.state = 'transcribed'
   await processMeeting(meeting, 'summary')
   meeting.summary.state = 'failed'
   await processMeeting(meeting, 'summary')
-  assert.deepEqual(paths.map(([method, path]) => method + ' ' + path), [
+  assert.deepEqual(paths, [
     'POST /meetings/19/transcribe', 'POST /meetings/19/transcribe/retry',
     'POST /meetings/19/summarize', 'POST /meetings/19/summarize/retry',
   ])
@@ -147,8 +158,7 @@ test('processing chooses the explicit start and retry APIs', async t => {
 test('a disabled provider is explained without echoing response details', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'provider_disabled', detail: 'private' }, { status: 503 }))
   const meeting = { meeting_id: 9, transcription: { state: 'not_started' } }
-  await assert.rejects(processMeeting(meeting, 'transcription'), err =>
-    err.message.includes('отключ') && !err.message.includes('private'))
+  await assert.rejects(processMeeting(meeting, 'transcription'), err => safeMessage(err) && err.message.includes('отключ'))
 })
 
 test('a changed operation confirms a command even after a lost POST response', () => {

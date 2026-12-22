@@ -41,8 +41,20 @@ func TestLogLevel(t *testing.T) {
 	}
 }
 
+func serverEnv() testEnv {
+	return testEnv{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
+}
+
 func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
-	err := run(context.Background(), func(string) string { return "" }, postgres.Open, net.Listen)
+	open := func(context.Context, postgres.Config) (*sql.DB, error) {
+		t.Fatal("opened a database without DATABASE_URL")
+		return nil, nil
+	}
+	listen := func(string, string) (net.Listener, error) {
+		t.Fatal("started listening without DATABASE_URL")
+		return nil, nil
+	}
+	err := run(t.Context(), testEnv{}.get, open, listen)
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("expected database configuration error before listen, got %v", err)
 	}
@@ -50,10 +62,11 @@ func TestRunRequiresDatabaseBeforeListen(t *testing.T) {
 
 func TestRunClosesPoolOnStartupFailure(t *testing.T) {
 	for _, setting := range []string{"FILE_STORE", "HTTP_ADDR"} {
-		env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", setting: "private"}
+		env := serverEnv()
+		env[setting] = "private"
 		open, mock := testPool(t)
 		mock.ExpectClose()
-		err := run(t.Context(), func(name string) string { return env[name] }, open, net.Listen)
+		err := run(t.Context(), env.get, open, net.Listen)
 		if err == nil || !strings.Contains(err.Error(), setting) || strings.Contains(err.Error(), "private") {
 			t.Fatalf("expected safe error for %s, got %v", setting, err)
 		}
@@ -61,12 +74,11 @@ func TestRunClosesPoolOnStartupFailure(t *testing.T) {
 }
 
 func TestRunCanceledBeforeRecovery(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
 	mock.ExpectClose()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
+	err := run(ctx, serverEnv().get, open, func(network, addr string) (net.Listener, error) {
 		l, err := net.Listen(network, addr)
 		cancel()
 		return l, err
@@ -77,14 +89,13 @@ func TestRunCanceledBeforeRecovery(t *testing.T) {
 }
 
 func TestRunStopsOnRecoveryFailure(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
 	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
 	mock.ExpectClose()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	var listener net.Listener
-	err := run(ctx, func(name string) string { return env[name] }, open, func(network, addr string) (net.Listener, error) {
+	err := run(ctx, serverEnv().get, open, func(network, addr string) (net.Listener, error) {
 		l, err := net.Listen(network, addr)
 		listener = l
 		return l, err
@@ -98,7 +109,6 @@ func TestRunStopsOnRecoveryFailure(t *testing.T) {
 }
 
 func TestRunStartsWorkerAfterRecovery(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "host=test dbname=meetings", "HTTP_ADDR": "127.0.0.1:0"}
 	open, mock := testPool(t)
 	mock.ExpectBegin()
 	mock.ExpectExec("LOCK TABLE processing_tasks").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -107,9 +117,9 @@ func TestRunStartsWorkerAfterRecovery(t *testing.T) {
 	// Прерываем первый Claim, чтобы тест завершился сразу после запуска воркера.
 	mock.ExpectBegin().WillReturnError(errors.New("private database details"))
 	mock.ExpectClose()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	err := run(ctx, func(name string) string { return env[name] }, open, net.Listen)
+	err := run(ctx, serverEnv().get, open, net.Listen)
 	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "worker") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("expected immediate safe worker error, got %v (context: %v)", err, ctx.Err())
 	}

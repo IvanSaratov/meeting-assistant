@@ -89,6 +89,7 @@ func TestConditionalPut(t *testing.T) {
 func TestDuplicatePut(t *testing.T) {
 	sum := sha256.Sum256([]byte("abc"))
 	checksum := aws.String(base64.StdEncoding.EncodeToString(sum[:]))
+	otherChecksum := aws.String(base64.StdEncoding.EncodeToString(make([]byte, sha256.Size)))
 	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
 	for _, tc := range []struct {
 		name      string
@@ -101,16 +102,23 @@ func TestDuplicatePut(t *testing.T) {
 	}{
 		{name: "checksum matches", head: awss3.HeadObjectOutput{ChecksumSHA256: checksum}},
 		{name: "different size", head: awss3.HeadObjectOutput{ContentLength: aws.Int64(1)}, want: storage.ErrFileConflict},
-		{name: "different checksum", head: awss3.HeadObjectOutput{ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(make([]byte, sha256.Size)))}, want: storage.ErrFileConflict},
+		{name: "different checksum", head: awss3.HeadObjectOutput{ChecksumSHA256: otherChecksum}, want: storage.ErrFileConflict},
 		{name: "checksum absent", body: "abc", getObject: true},
-		{name: "composite checksum", head: awss3.HeadObjectOutput{ChecksumType: types.ChecksumTypeComposite, ChecksumSHA256: checksum}, body: "xyz", getObject: true, want: storage.ErrFileConflict},
+		{
+			name: "composite checksum",
+			head: awss3.HeadObjectOutput{ChecksumType: types.ChecksumTypeComposite, ChecksumSHA256: checksum},
+			body: "xyz", getObject: true, want: storage.ErrFileConflict,
+		},
 		{name: "head fails", headErr: denied, want: denied},
 		{name: "get fails", getObject: true, getErr: denied, want: denied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &stubClient{
-				putErr: &smithy.GenericAPIError{Code: "PreconditionFailed"},
-				head:   tc.head, headErr: tc.headErr, getErr: tc.getErr, body: io.NopCloser(strings.NewReader(tc.body)),
+				putErr:  &smithy.GenericAPIError{Code: "PreconditionFailed"},
+				head:    tc.head,
+				headErr: tc.headErr,
+				getErr:  tc.getErr,
+				body:    io.NopCloser(strings.NewReader(tc.body)),
 			}
 			store := FileStore{client: client, bucket: "files"}
 			key := storage.FileKey{1}
@@ -141,35 +149,37 @@ func TestPutReturnsClientError(t *testing.T) {
 
 func TestCheckWithoutDownloadingObject(t *testing.T) {
 	key := storage.FileKey{2}
-	client := &stubClient{}
-	store := FileStore{client: client, bucket: "files"}
-	if err := store.Check(context.Background(), key); err != nil {
-		t.Fatal(err)
-	}
-	in := client.headInput
-	if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() || client.getInput != nil {
-		t.Fatalf("unexpected object requests: head=%+v get=%+v", in, client.getInput)
-	}
-	client.headErr = &smithy.GenericAPIError{Code: "NotFound"}
-	if err := store.Check(context.Background(), key); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Fatalf("missing object: %v", err)
-	}
-	client.headErr = &smithy.GenericAPIError{Code: "AccessDenied"}
-	if err := store.Check(context.Background(), key); !errors.Is(err, client.headErr) {
-		t.Fatalf("access denied: %v", err)
+	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
+	for _, tc := range []struct{ headErr, want error }{
+		{nil, nil},
+		{&smithy.GenericAPIError{Code: "NotFound"}, storage.ErrFileNotFound},
+		{denied, denied},
+	} {
+		client := &stubClient{headErr: tc.headErr}
+		store := FileStore{client: client, bucket: "files"}
+		if err := store.Check(t.Context(), key); !errors.Is(err, tc.want) {
+			t.Errorf("Check after HeadObject returned %v: got %v, want %v", tc.headErr, err, tc.want)
+		}
+		in := client.headInput
+		if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() || client.getInput != nil {
+			t.Fatalf("unexpected object requests: head=%+v get=%+v", in, client.getInput)
+		}
 	}
 }
 
 func TestOpen(t *testing.T) {
 	key := storage.FileKey{2}
-	body := io.NopCloser(strings.NewReader("abc"))
-	client := &stubClient{body: body}
+	client := &stubClient{body: io.NopCloser(strings.NewReader("abc"))}
 	store := FileStore{client: client, bucket: "files"}
-	r, err := store.Open(context.Background(), key)
-	if err != nil || r != body {
-		t.Fatalf("unexpected stream or error: %v", err)
+	r, err := store.Open(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer r.Close()
+	body, err := io.ReadAll(r)
+	if err != nil || string(body) != "abc" {
+		t.Fatalf("read %q, %v, want original bytes", body, err)
+	}
 	in := client.getInput
 	if in == nil || aws.ToString(in.Bucket) != "files" || aws.ToString(in.Key) != key.String() {
 		t.Fatalf("unexpected GetObject input: %+v", in)

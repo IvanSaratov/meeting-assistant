@@ -46,13 +46,11 @@ func TestWaveformHTTP(t *testing.T) {
 }
 
 func TestUploadStreamsRecording(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	body := []byte{0, 0xff, '\r', '\n', 1}
-	req := httptest.NewRequest(http.MethodPost, "/meetings", bytes.NewReader(body)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/meetings", bytes.NewReader(body)).WithContext(t.Context())
 	req.Header.Set("Idempotency-Key", "delivery-1")
 	service := recordingStub{accept: func(gotCtx context.Context, key string, src io.Reader) (int64, error) {
-		if gotCtx != ctx || key != "delivery-1" || src != req.Body {
+		if gotCtx != req.Context() || key != "delivery-1" || src != req.Body {
 			t.Fatal("expected the request context, delivery key and original stream")
 		}
 		got, err := io.ReadAll(src)

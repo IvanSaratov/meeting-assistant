@@ -117,6 +117,7 @@ func TestSummarize(t *testing.T) {
 }
 
 func TestSummarizeFailure(t *testing.T) {
+	const oauth, chat = 1, 2
 	for _, tc := range []struct {
 		name   string
 		step   int
@@ -124,27 +125,32 @@ func TestSummarizeFailure(t *testing.T) {
 		body   string
 		want   error
 	}{
-		{"wrong key", 1, 401, "test-key", llm.ErrAccessDenied},
-		{"OAuth redirect", 1, 302, "private", llm.ErrUnavailable},
-		{"missing token", 1, 200, `{}`, llm.ErrInvalidResponse},
-		{"expired token", 1, 200, `{"access_token":"expired","expires_at":1}`, llm.ErrInvalidResponse},
-		{"access denied", 2, 403, "test-token", llm.ErrAccessDenied},
-		{"quota", 2, 402, "secret text", llm.ErrQuotaExceeded},
-		{"too large", 2, 413, "secret text", llm.ErrInvalidRequest},
-		{"invalid request", 2, 422, "secret text", llm.ErrInvalidRequest},
-		{"server error", 2, 503, "secret text", llm.ErrUnavailable},
-		{"invalid JSON", 2, 200, "secret text", llm.ErrInvalidResponse},
-		{"missing choices", 2, 200, `{"choices":[]}`, llm.ErrInvalidResponse},
-		{"wrong role", 2, 200, `{"choices":[{"finish_reason":"stop","message":{"role":"user","content":"private"}}]}`, llm.ErrInvalidResponse},
-		{"empty summary", 2, 200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" "}}]}`, llm.ErrInvalidResponse},
-		{"truncated", 2, 200, `{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}`, llm.ErrInvalidResponse},
+		{"wrong key", oauth, 401, "test-key", llm.ErrAccessDenied},
+		{"OAuth redirect", oauth, 302, "private", llm.ErrUnavailable},
+		{"missing token", oauth, 200, `{}`, llm.ErrInvalidResponse},
+		{"expired token", oauth, 200, `{"access_token":"expired","expires_at":1}`, llm.ErrInvalidResponse},
+		{"chat redirect", chat, 307, "private", llm.ErrUnavailable},
+		{"access denied", chat, 403, "test-token", llm.ErrAccessDenied},
+		{"quota", chat, 402, "secret text", llm.ErrQuotaExceeded},
+		{"too large", chat, 413, "secret text", llm.ErrInvalidRequest},
+		{"invalid request", chat, 422, "secret text", llm.ErrInvalidRequest},
+		{"server error", chat, 503, "secret text", llm.ErrUnavailable},
+		{"invalid JSON", chat, 200, "secret text", llm.ErrInvalidResponse},
+		{"missing choices", chat, 200, `{"choices":[]}`, llm.ErrInvalidResponse},
+		{"wrong role", chat, 200, `{"choices":[{"finish_reason":"stop","message":{"role":"user","content":"private"}}]}`, llm.ErrInvalidResponse},
+		{"empty summary", chat, 200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" "}}]}`, llm.ErrInvalidResponse},
+		{"truncated", chat, 200, `{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}`, llm.ErrInvalidResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			reply := response(tc.status, tc.body)
+			if tc.status == 302 || tc.status == 307 {
+				reply.Header = http.Header{"Location": {"https://example.org/other"}}
+			}
 			calls := 0
 			c := testClient(t, Config{}, func(r *http.Request) (*http.Response, error) {
 				calls++
 				if calls == tc.step {
-					return response(tc.status, tc.body), nil
+					return reply, nil
 				}
 				return response(200, token), nil
 			})
@@ -156,27 +162,20 @@ func TestSummarizeFailure(t *testing.T) {
 	}
 }
 
-func TestNoRedirect(t *testing.T) {
-	redirect := response(http.StatusTemporaryRedirect, "")
-	redirect.Header = http.Header{"Location": {"https://example.org/other"}}
-	got, err := runChat(t, Config{}, "private text", chatStep{prompt, "private text", redirect})
-	if got != "" || err != llm.ErrUnavailable {
-		t.Fatalf("got %q, %v; want redirect rejected", got, err)
-	}
-}
-
-func TestChatRateLimit(t *testing.T) {
+func TestChatRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		statuses []int
 		wait     time.Duration
+		want     string
 		wantErr  error
 	}{
-		{"recovered", []int{429, 429, 200}, 3 * time.Second, nil},
-		{"exhausted", []int{429, 429, 429}, 3 * time.Second, llm.ErrRateLimited},
-		{"after refresh", []int{401, 429, 200}, time.Second, nil},
-		{"shared attempt limit", []int{429, 401, 429}, time.Second, llm.ErrRateLimited},
-		{"last attempt unauthorized", []int{429, 429, 401}, 3 * time.Second, llm.ErrAccessDenied},
+		{"recovered", []int{429, 429, 200}, 3 * time.Second, "Итог", nil},
+		{"exhausted", []int{429, 429, 429}, 3 * time.Second, "", llm.ErrRateLimited},
+		{"after refresh", []int{401, 429, 200}, time.Second, "Итог", nil},
+		{"new token rejected", []int{401, 401}, 0, "", llm.ErrAccessDenied},
+		{"shared attempt limit", []int{429, 401, 429}, time.Second, "", llm.ErrRateLimited},
+		{"last attempt unauthorized", []int{429, 429, 401}, 3 * time.Second, "", llm.ErrAccessDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -190,8 +189,8 @@ func TestChatRateLimit(t *testing.T) {
 				}
 				start := time.Now()
 				got, err := runChat(t, Config{}, "text", steps...)
-				if err != tc.wantErr || err == nil && got != "Итог" {
-					t.Fatalf("got %q, %v, want error %v", got, err, tc.wantErr)
+				if got != tc.want || err != tc.wantErr {
+					t.Fatalf("got %q, %v; want %q, %v", got, err, tc.want, tc.wantErr)
 				}
 				if elapsed := time.Since(start); elapsed != tc.wait {
 					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
@@ -252,10 +251,12 @@ func TestCanceledRequest(t *testing.T) {
 }
 
 func TestInvalidConfig(t *testing.T) {
-	for _, cfg := range []Config{{}, {AuthorizationKey: "test-key", RootCAPEM: []byte("bad certificate")}} {
-		if c, err := NewClient(cfg); c != nil || err == nil || strings.Contains(err.Error(), "test-key") {
-			t.Fatal("invalid configuration must fail without exposing the key")
-		}
+	if c, err := NewClient(Config{}); c != nil || !errors.Is(err, llm.ErrAccessDenied) {
+		t.Fatalf("expected access denied for a missing key, got %v", err)
+	}
+	cfg := Config{AuthorizationKey: "test-key", RootCAPEM: []byte("bad certificate")}
+	if c, err := NewClient(cfg); c != nil || err == nil || strings.Contains(err.Error(), cfg.AuthorizationKey) {
+		t.Fatal("invalid certificate must fail without exposing the key")
 	}
 }
 

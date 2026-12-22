@@ -10,18 +10,8 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/cmd/ui"
 )
 
-func TestWebPollIntervals(t *testing.T) {
-	h := handlers{pollIntervals: ui.PollIntervals{Status: 750 * time.Millisecond, List: 7 * time.Second}}
-	w := httptest.NewRecorder()
-	h.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?meeting=42", nil))
-	page := w.Body.String()
-	if !strings.Contains(page, `data-status-poll-ms="750"`) || !strings.Contains(page, `data-list-poll-ms="7000"`) {
-		t.Fatal("missing configured poll intervals")
-	}
-}
-
 func TestWebFiles(t *testing.T) {
-	routes := handlers{}.routes()
+	routes := handlers{pollIntervals: ui.PollIntervals{Status: 750 * time.Millisecond, List: 7 * time.Second}}.routes()
 	for _, tc := range []struct {
 		path, kind string
 		status     int
@@ -43,8 +33,13 @@ func TestWebFiles(t *testing.T) {
 			if w.Code != tc.status || !strings.Contains(w.Header().Get("Content-Type"), tc.kind) {
 				t.Fatalf("status %d, content-type %q", w.Code, w.Header().Get("Content-Type"))
 			}
-			if tc.kind == "text/html" && (!strings.Contains(w.Body.String(), `lang="ru"`) || !strings.Contains(w.Body.String(), "/assets/app.js")) {
-				t.Fatal("missing app entry")
+			if tc.kind == "text/html" {
+				page := w.Body.String()
+				for _, part := range []string{`lang="ru"`, "/assets/app.js", `data-status-poll-ms="750"`, `data-list-poll-ms="7000"`} {
+					if !strings.Contains(page, part) {
+						t.Errorf("missing %s", part)
+					}
+				}
 			}
 		})
 	}

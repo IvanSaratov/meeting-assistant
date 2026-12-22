@@ -1,7 +1,6 @@
 package disk
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -13,26 +12,33 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
 
-func TestCopyVerified(t *testing.T) {
+func TestPutPublishesOnlyVerifiedContent(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	const content = "abc"
-	wantDigest := sha256.Sum256([]byte(content))
+	digest := sha256.Sum256([]byte(content))
+	key := storage.FileKey{1}
 	for _, tc := range []struct {
-		name string
-		body string
-		size int64
-		ok   bool
+		name, body string
+		size       int64
 	}{
-		{"unchanged", content, 3, true},
-		{"wrong size", content, 4, false},
-		{"different bytes", "xyz", 3, false},
+		{"wrong size", content, 4},
+		{"different bytes", "xyz", 3},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var dst bytes.Buffer
-			err := copyVerified(&dst, strings.NewReader(tc.body), tc.size, wantDigest)
-			if (err == nil) != tc.ok || dst.String() != tc.body {
-				t.Fatalf("copied %q, error %v", dst.String(), err)
-			}
-		})
+		if err := store.Put(t.Context(), key, strings.NewReader(tc.body), tc.size, digest); err == nil {
+			t.Fatalf("%s: Put accepted invalid content", tc.name)
+		}
+		if err := store.Check(t.Context(), key); !errors.Is(err, storage.ErrFileNotFound) {
+			t.Fatalf("%s: Check returned %v, want ErrFileNotFound", tc.name, err)
+		}
+	}
+	if err := store.Put(t.Context(), key, strings.NewReader(content), 3, digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Check(t.Context(), key); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -57,23 +63,5 @@ func TestCanceledFileOperations(t *testing.T) {
 	}
 	if err := store.Check(ctx, key); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Check: %v", err)
-	}
-}
-
-func TestCheck(t *testing.T) {
-	store, err := NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	key := storage.FileKey{1}
-	if err := store.Check(ctx, key); !errors.Is(err, storage.ErrFileNotFound) {
-		t.Fatalf("missing file: %v", err)
-	}
-	if err := store.Put(ctx, key, strings.NewReader("a"), 1, sha256.Sum256([]byte("a"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Check(ctx, key); err != nil {
-		t.Fatal(err)
 	}
 }

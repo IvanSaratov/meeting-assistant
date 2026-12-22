@@ -14,12 +14,31 @@ import (
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker"
 )
 
-func TestSaveTextKeepsOriginalAndResultsSeparate(t *testing.T) {
-	ctx := context.Background()
+func resultFiles(t *testing.T) *disk.FileStore {
+	t.Helper()
 	files, err := disk.NewFileStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return files
+}
+
+func checkStoredText(t *testing.T, files storage.FileStore, key storage.FileKey, want string) {
+	t.Helper()
+	file, err := files.Open(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, err := io.ReadAll(file)
+	if err != nil || string(got) != want {
+		t.Fatalf("reading %s: got %q, %v, want %q", key, got, err, want)
+	}
+}
+
+func TestSaveTextKeepsOriginalAndResultsSeparate(t *testing.T) {
+	ctx := t.Context()
+	files := resultFiles(t)
 	service := RecordingService{config: RecordingConfig{Files: files}}
 	const original = "recording\x00\xff"
 	const transcript = "Встреча в пятницу.\r\nНачало в 10:00.\n"
@@ -56,15 +75,7 @@ func TestSaveTextKeepsOriginalAndResultsSeparate(t *testing.T) {
 		}
 	}
 	for key, expected := range want {
-		file, err := files.Open(ctx, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := io.ReadAll(file)
-		file.Close()
-		if err != nil || string(got) != expected {
-			t.Fatalf("reading %s: got %q, %v; want %q", key, got, err, expected)
-		}
+		checkStoredText(t, files, key, expected)
 	}
 }
 
@@ -108,13 +119,8 @@ func (m resultMetadata) CompleteTask(_ context.Context, task worker.Task, result
 }
 
 func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
-	ctx := context.Background()
 	task := worker.Task{ID: 73, MeetingID: 42, Operation: worker.OperationTranscribe, Attempt: 2}
 	const text = "Первая строка.\nПоследняя строка.\n"
-	files, err := disk.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	writeErr := errors.New("write failed")
 	dbErr := errors.New("database response lost")
 	for _, tc := range []struct {
@@ -125,8 +131,8 @@ func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
 		wantCalls int
 	}{
 		{"write failed", failedTextStore{err: writeErr}, nil, writeErr, 0},
-		{"database error", files, dbErr, dbErr, 1},
-		{"success", files, nil, nil, 1},
+		{"database error", resultFiles(t), dbErr, dbErr, 1},
+		{"success", resultFiles(t), nil, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -138,19 +144,14 @@ func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
 				if result.Description != "Первая строка. После…" || result.DescriptionLimit != 21 {
 					t.Fatalf("unexpected description %q with limit %d", result.Description, result.DescriptionLimit)
 				}
-				file, err := files.Open(ctx, result.Key)
-				if err != nil {
-					t.Fatal(err)
+				if tc.wantCalls == 0 {
+					t.Fatal("published a result after a failed write")
 				}
-				defer file.Close()
-				data, err := io.ReadAll(file)
-				if err != nil || string(data) != text {
-					t.Fatalf("at publication: got %q, %v; want %q", data, err, text)
-				}
+				checkStoredText(t, tc.files, result.Key, text)
 				return tc.dbErr
 			}}
 			service := RecordingService{config: RecordingConfig{Files: tc.files, Metadata: metadata, DescriptionLength: 21}}
-			err := service.CompleteTask(ctx, task, text)
+			err := service.CompleteTask(t.Context(), task, text)
 			if !errors.Is(err, tc.wantErr) || calls != tc.wantCalls {
 				t.Fatalf("got %v and %d publications, want %v and %d", err, calls, tc.wantErr, tc.wantCalls)
 			}

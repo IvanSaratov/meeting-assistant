@@ -39,10 +39,13 @@ func TestStatus(t *testing.T) {
 		fmt.Fprint(w, body)
 	})
 	text := execute(t, 0, "status", "12")
-	for _, part := range []string{"12", "failed", "Расшифровка", "Задача №73", "transcribed", "Выжимка", "сбой"} {
+	for _, part := range []string{"ID встречи: 12", "Статус: failed", "Расшифровка: transcribed · Задача №73", "Выжимка: failed"} {
 		if !strings.Contains(text, part) {
 			t.Errorf("missing %s in %s", part, text)
 		}
+	}
+	if strings.Count(text, "сбой") != 1 {
+		t.Errorf("expected the shared error once in %s", text)
 	}
 	for _, stamp := range []string{"2026-01-04T09:12:00Z", "2026-01-05T09:13:00Z", "2026-01-04T09:12:59Z"} {
 		date, err := time.Parse(time.RFC3339, stamp)

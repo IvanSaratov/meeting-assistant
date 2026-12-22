@@ -20,6 +20,15 @@ func (m statusMetadata) Status(ctx context.Context, meetingID int64) (storage.St
 	return m.read(ctx, meetingID)
 }
 
+func storedMeeting(record storage.StatusRecord) statusMetadata {
+	return statusMetadata{read: func(_ context.Context, id int64) (storage.StatusRecord, error) {
+		if id != record.MeetingID {
+			return storage.StatusRecord{}, storage.ErrMeetingNotFound
+		}
+		return record, nil
+	}}
+}
+
 func TestServiceStatus(t *testing.T) {
 	created := time.Unix(1000, 0).UTC()
 	first, second := created.Add(time.Minute), created.Add(2*time.Minute)
@@ -33,14 +42,6 @@ func TestServiceStatus(t *testing.T) {
 	laterFailure := storage.OperationRecord{State: "failed", StateChangedAt: second, ErrorMessage: "speech failed"}
 	missingReason := storage.OperationRecord{State: "failed"}
 
-	var record storage.StatusRecord
-	metadata := statusMetadata{read: func(ctx context.Context, id int64) (storage.StatusRecord, error) {
-		if id != record.MeetingID || ctx != t.Context() {
-			t.Fatalf("unexpected context or meeting ID %d", id)
-		}
-		return record, nil
-	}}
-	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata})
 	for _, tc := range []struct {
 		transcription, summary storage.OperationRecord
 		state                  meetings.MeetingState
@@ -60,7 +61,8 @@ func TestServiceStatus(t *testing.T) {
 		{laterFailure, failed, meetings.StateFailed, second, "speech failed"},
 		{transcribed, summarized, meetings.StateCompleted, second, ""},
 	} {
-		record = storage.StatusRecord{MeetingID: 41, CreatedAt: created, Transcription: tc.transcription, Summary: tc.summary}
+		record := storage.StatusRecord{MeetingID: 41, CreatedAt: created, Transcription: tc.transcription, Summary: tc.summary}
+		service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: storedMeeting(record)})
 		got, err := service.Status(t.Context(), record.MeetingID)
 		if err != nil || got.MeetingID != record.MeetingID || got.CreatedAt != created ||
 			got.State != tc.state || got.StateChangedAt != tc.changed || got.ErrorMessage != tc.reason {
@@ -70,6 +72,19 @@ func TestServiceStatus(t *testing.T) {
 		if got.State == meetings.StateCompleted && (got.Summary.State != meetings.StateSummarized || got.Summary.ErrorMessage != "") {
 			t.Errorf("summary after retry: %+v", got.Summary)
 		}
+	}
+}
+
+func TestStatusPropagatesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	metadata := statusMetadata{read: func(readCtx context.Context, _ int64) (storage.StatusRecord, error) {
+		cancel()
+		return storage.StatusRecord{}, readCtx.Err()
+	}}
+	service := recordingService(t, meetings.RecordingConfig{Files: memoryFiles{}, Metadata: metadata})
+	if _, err := service.Status(ctx, 41); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation during status lookup, got %v", err)
 	}
 }
 
