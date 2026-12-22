@@ -80,7 +80,6 @@ func openPool(ctx context.Context, connector driver.Connector, timeout time.Dura
 	select {
 	case err = <-ready:
 	case <-ctx.Done():
-		err = ctx.Err()
 	}
 	if cause := ctx.Err(); cause != nil {
 		db.Close()
