@@ -44,14 +44,31 @@ async function request(path, options) {
   }
 }
 
+function validOperation(operation, done) {
+  return ['not_started', 'created', 'processing', 'failed', done].includes(operation?.state)
+}
+
+function validMeeting(meeting) {
+  return Number.isSafeInteger(meeting?.meeting_id) && meeting.meeting_id > 0 &&
+    typeof meeting.created_at === 'string' && Number.isFinite(Date.parse(meeting.created_at)) &&
+    ['uploaded', 'created', 'processing', 'transcribed', 'summarized', 'completed', 'failed'].includes(meeting.state) &&
+    validOperation(meeting.transcription, 'transcribed') && validOperation(meeting.summary, 'summarized')
+}
+
 export async function listMeetings() {
   const list = await request('/meetings')
-  if (!Array.isArray(list)) throw new Error('Не удалось прочитать список встреч.')
+  if (!Array.isArray(list) || !list.every(validMeeting)) {
+    throw new Error('Не удалось прочитать список встреч. Обновите список.')
+  }
   return list
 }
 
-export function getStatus(id) {
-  return request('/meetings/' + id + '/status')
+export async function getStatus(id) {
+  const meeting = await request('/meetings/' + id + '/status')
+  if (!validMeeting(meeting) || meeting.meeting_id !== id) {
+    throw new Error('Не удалось прочитать статус встречи. Обновите статус.')
+  }
+  return meeting
 }
 
 export async function getWaveform(id, signal) {
