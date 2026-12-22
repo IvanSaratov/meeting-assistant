@@ -69,26 +69,26 @@ func (s *FileStore) checkExisting(ctx context.Context, key storage.FileKey, size
 	if head.ContentLength != nil && *head.ContentLength != size {
 		return storage.ErrFileConflict
 	}
+
+	var sum []byte
 	if head.ChecksumType != types.ChecksumTypeComposite && head.ChecksumSHA256 != nil {
-		sum, err := base64.StdEncoding.DecodeString(*head.ChecksumSHA256)
-		if err == nil && len(sum) == sha256.Size {
-			if bytes.Equal(sum, digest[:]) {
-				return nil
-			}
-			return storage.ErrFileConflict
-		}
+		sum, err = base64.StdEncoding.DecodeString(*head.ChecksumSHA256)
 	}
 	// Если хранилище не вернуло SHA-256 всего объекта, считаем хеш сами.
-	r, err := s.Open(ctx, key)
-	if err != nil {
-		return err
+	if err != nil || len(sum) != sha256.Size {
+		r, err := s.Open(ctx, key)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+
+		hash := sha256.New()
+		if _, err := io.Copy(hash, r); err != nil {
+			return err
+		}
+		sum = hash.Sum(nil)
 	}
-	defer r.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, r); err != nil {
-		return err
-	}
-	if !bytes.Equal(hash.Sum(nil), digest[:]) {
+	if !bytes.Equal(sum, digest[:]) {
 		return storage.ErrFileConflict
 	}
 	return nil
