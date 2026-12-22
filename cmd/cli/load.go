@@ -27,8 +27,7 @@ func (c *client) load(ctx context.Context, cmd *cli.Command) error {
 			return &cliError{Code: "key_generation", Message: "Не удалось создать ключ загрузки."}
 		}
 		key = id.String()
-	}
-	if key == "" || !utf8.ValidString(key) || key != strings.TrimSpace(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
+	} else if key == "" || !utf8.ValidString(key) || key != strings.TrimSpace(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
 		return usage("Укажите непустой --key в UTF-8 без пробелов по краям и управляющих символов.")
 	}
 	path := cmd.Args().First()
