@@ -157,3 +157,29 @@ func TestCompleteTaskPublishesOnlySavedText(t *testing.T) {
 		})
 	}
 }
+
+func TestDescriptionLine(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		limit int
+		want  string
+	}{
+		{"\t\u2003\n", 3, ""},
+		{"  Я\u00a0\n📅  ", 3, "Я 📅"},
+		{"Да нет", 4, "Да…"},
+		{"Я иду", 1, "…"},
+	} {
+		got, err := descriptionLine(t.Context(), tc.text, tc.limit)
+		if err != nil || got != tc.want {
+			t.Errorf("descriptionLine(%q, %d) = %q, %v; want %q", tc.text, tc.limit, got, err, tc.want)
+		}
+	}
+}
+
+func TestDescriptionLineCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := descriptionLine(ctx, "", 160); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+}

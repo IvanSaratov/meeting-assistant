@@ -59,7 +59,7 @@ func (s *RecordingService) CompleteTask(ctx context.Context, task worker.Task, t
 		return err
 	}
 	limit := s.config.DescriptionLength
-	description, err := descriptionLine(recordingReader{ctx, strings.NewReader(text)}, limit)
+	description, err := descriptionLine(ctx, text, limit)
 	if err != nil {
 		return fmt.Errorf("prepare description for task %d: %w", task.ID, err)
 	}

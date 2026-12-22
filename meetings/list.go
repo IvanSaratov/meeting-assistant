@@ -1,12 +1,9 @@
 package meetings
 
 import (
-	"bufio"
 	"context"
-	"io"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // MeetingListItem содержит статус встречи и начало выжимки или расшифровки.
@@ -39,29 +36,30 @@ func (s *RecordingService) List(ctx context.Context) ([]MeetingListItem, error) 
 }
 
 // Несколько пробелов и переносов подряд считаем за один пробел.
-func descriptionLine(src io.Reader, limit int) (string, error) {
-	reader := bufio.NewReaderSize(src, (min(limit, 1024)+1)*utf8.UTFMax)
-	var text []rune
+func descriptionLine(ctx context.Context, text string, limit int) (string, error) {
+	var line []rune
 	space := false
-	for len(text) <= limit {
-		r, _, err := reader.ReadRune()
-		if err == io.EOF {
-			return string(text), nil
-		}
-		if err != nil {
+	for _, r := range text {
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		if unicode.IsSpace(r) {
-			space = len(text) > 0
+			space = len(line) > 0
 			continue
 		}
 		if space {
-			text = append(text, ' ')
+			line = append(line, ' ')
 			space = false
 		}
-		text = append(text, r)
+		line = append(line, r)
+		if len(line) > limit {
+			break
+		}
 	}
-	return shortenDescription(text, limit), nil
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return shortenDescription(line, limit), nil
 }
 
 func shortenDescription(text []rune, limit int) string {
