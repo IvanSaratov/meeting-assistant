@@ -78,14 +78,12 @@ func (w *Worker) Run(ctx context.Context) error {
 	pollTurn <- struct{}{}
 	var pool sync.WaitGroup
 	for range w.config.Concurrency {
-		pool.Add(1)
-		go func() {
-			defer pool.Done()
+		pool.Go(func() {
 			if err := w.work(pollCtx, taskCtx, pollTurn); err != nil {
 				cancelTasks(err)
 				stop()
 			}
-		}()
+		})
 	}
 
 	<-pollCtx.Done()
