@@ -101,13 +101,13 @@ func (r audioReader) Read(p []byte) (int, error) {
 
 // Beep резервирует память под служебные блоки до их чтения.
 // Ограничиваем суммарный размер заголовка, не загружая сами блоки.
-func wavDataSize(src io.ReadSeeker) (int, error) {
+func wavDataSize(src audioReader) (int, error) {
 	var chunk [8]byte
 	for pos := int64(12); pos < 16<<20; {
 		if _, err := src.Seek(pos, io.SeekStart); err != nil {
 			return 0, err
 		}
-		if _, err := io.ReadFull(src, chunk[:]); err != nil {
+		if _, err := src.Read(chunk[:]); err != nil {
 			return 0, err
 		}
 		size := binary.LittleEndian.Uint32(chunk[4:])
@@ -118,7 +118,7 @@ func wavDataSize(src io.ReadSeeker) (int, error) {
 		case "fmt ":
 			// Для WAVEFORMATEXTENSIBLE Beep всегда читает 40 байт.
 			// Размер должен совпасть, иначе разойдутся границы следующих блоков.
-			if _, err := io.ReadFull(src, chunk[:2]); err != nil {
+			if _, err := src.Read(chunk[:2]); err != nil {
 				return 0, err
 			}
 			extensible := binary.LittleEndian.Uint16(chunk[:2]) == 0xfffe
