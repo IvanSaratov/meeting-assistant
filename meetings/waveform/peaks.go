@@ -5,6 +5,8 @@ import (
 	"slices"
 )
 
+const maxPeakWindows = 1 << 20
+
 // Data содержит длительность записи и до 2048 амплитуд на равных отрезках времени.
 type Data struct {
 	DurationMS int64
@@ -24,6 +26,14 @@ func newLevels(rate int) levels {
 	return levels{rate: int64(rate), width: max(1, rate/100)}
 }
 
+func (l *levels) reserve(frames int64) {
+	if frames <= 0 {
+		return
+	}
+	windows := 1 + (frames-1)/int64(l.width)
+	l.peaks = make([]uint16, 0, min(windows, maxPeakWindows))
+}
+
 func (l *levels) add(sample float64) {
 	l.peak = max(l.peak, uint16(math.Round(sample*32768)))
 	l.frames++
@@ -35,7 +45,7 @@ func (l *levels) add(sample float64) {
 	l.filled, l.peak = 0, 0
 	// Начинаем с окон по 10 мс. Для длинных записей удваиваем окно,
 	// объединяя уже накопленные пики на той же шкале времени.
-	if len(l.peaks) == 1<<20 {
+	if len(l.peaks) == maxPeakWindows {
 		for i := range len(l.peaks) / 2 {
 			l.peaks[i] = max(l.peaks[2*i], l.peaks[2*i+1])
 		}

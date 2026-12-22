@@ -9,9 +9,9 @@ import (
 	"syscall"
 )
 
-func command(ctx context.Context, binary string, args ...string) *exec.Cmd {
+// Command при отмене останавливает распознаватель и его дочерние процессы.
+func Command(ctx context.Context, binary string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, binary, args...)
-	// При отмене останавливаем и дочерние процессы, например FFmpeg у GigaAM.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

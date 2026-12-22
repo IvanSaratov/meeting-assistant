@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"sync"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage"
 )
@@ -52,7 +53,17 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		return databaseError("put_file", tx.Commit())
 	}
 
-	const chunkSize = 256 << 10
+	const maxChunkSize = 256 << 10
+	const insert = `INSERT INTO recording_original_chunks (original_key, part, payload) VALUES ($1, $2, $3)`
+	var stmt *sql.Stmt
+	if size > maxChunkSize {
+		stmt, err = tx.PrepareContext(ctx, insert)
+		if err != nil {
+			return databaseError("put_file", err)
+		}
+	}
+
+	chunkSize := int(min(max(size, 1), maxChunkSize))
 	input := bufio.NewReaderSize(src, chunkSize)
 	hash := sha256.New()
 	var written int64
@@ -70,8 +81,11 @@ func (s *FileStore) Put(ctx context.Context, key storage.FileKey, src io.ReadSee
 		if int64(len(chunk)) > size-written {
 			return errors.New("file exceeds the declared size")
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO recording_original_chunks (original_key, part, payload) VALUES ($1, $2, $3)`,
-			key[:], part, chunk)
+		if stmt != nil {
+			_, err = stmt.ExecContext(ctx, key[:], part, chunk)
+		} else {
+			_, err = tx.ExecContext(ctx, insert, key[:], part, chunk)
+		}
 		if err != nil {
 			return databaseError("put_file", err)
 		}
@@ -123,22 +137,33 @@ func (s *FileStore) Open(ctx context.Context, key storage.FileKey) (io.ReadClose
 		}
 		return nil, storage.ErrFileNotFound
 	}
-	reader := &chunkReader{rows: rows}
+	reader := &chunkReader{ctx: ctx, rows: rows}
 	if err := rows.Scan(&reader.chunk); err != nil {
 		rows.Close()
 		return nil, databaseError("open_file", err)
 	}
+	// Пока читаем RawBytes, database/sql откладывает закрытие Rows до Next или Close.
+	// При отмене освобождаем соединение, даже если клиент перестал читать.
+	reader.stop = context.AfterFunc(ctx, func() { reader.closeRows() })
 	return reader, nil
 }
 
 type chunkReader struct {
+	ctx   context.Context
+	stop  func() bool
+	mu    sync.Mutex
 	rows  *sql.Rows
-	chunk []byte
+	chunk sql.RawBytes
 }
 
 func (r *chunkReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
 	}
 	for len(r.chunk) == 0 {
 		if !r.rows.Next() {
@@ -156,4 +181,14 @@ func (r *chunkReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (r *chunkReader) Close() error { return databaseError("close_file", r.rows.Close()) }
+func (r *chunkReader) Close() error {
+	r.stop()
+	return r.closeRows()
+}
+
+func (r *chunkReader) closeRows() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chunk = nil
+	return databaseError("close_file", r.rows.Close())
+}

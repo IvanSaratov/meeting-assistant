@@ -68,6 +68,7 @@ func Decode(ctx context.Context, src io.ReadSeeker) (data Data, err error) {
 		return Data{}, errInvalidAudio
 	}
 	levels := newLevels(int(format.SampleRate))
+	levels.reserve(int64(stream.Len()))
 	var buf [2048][2]float64
 	for {
 		n, ok := stream.Stream(buf[:])
@@ -147,6 +148,7 @@ func decodeM4A(src io.ReadSeeker) (Data, error) {
 	}
 	limit := int64(math.Round(info.Duration.Seconds() * float64(info.SampleRate)))
 	levels := newLevels(info.SampleRate)
+	levels.reserve(limit)
 	var buf [4096]byte
 	for {
 		n, err := decoder.Read(buf[:])

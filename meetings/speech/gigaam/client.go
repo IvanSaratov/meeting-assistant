@@ -38,10 +38,7 @@ func (c Client) Validate() error {
 	}
 }
 
-func (c Client) Transcribe(ctx context.Context, recording io.Reader) (string, error) {
-	if err := c.Validate(); err != nil {
-		return "", speech.ErrUnavailable
-	}
+func (c Client) args(input string) []string {
 	const defaultModel = "v4_rnnt"
 	if c.Device == "" {
 		c.Device = "auto"
@@ -50,7 +47,7 @@ func (c Client) Transcribe(ctx context.Context, recording io.Reader) (string, er
 		c.Model = defaultModel
 	}
 	// Старый скрипт принимает только запись и явно выбранное устройство.
-	args := []string{"-"}
+	args := []string{input}
 	switch {
 	case c.CacheDir != "":
 		args = append(args, c.Device, c.Model, c.CacheDir)
@@ -59,5 +56,12 @@ func (c Client) Transcribe(ctx context.Context, recording io.Reader) (string, er
 	case c.Device != "auto":
 		args = append(args, c.Device)
 	}
-	return cli.Transcribe(ctx, recording, c.Binary, args...)
+	return args
+}
+
+func (c Client) Transcribe(ctx context.Context, recording io.Reader) (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", speech.ErrUnavailable
+	}
+	return cli.Transcribe(ctx, recording, c.Binary, c.args("-")...)
 }

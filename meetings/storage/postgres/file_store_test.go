@@ -30,10 +30,9 @@ func TestFileStorePutPublishesChunksAtomically(t *testing.T) {
 			mock.ExpectBegin()
 			mock.ExpectExec(`INSERT INTO recording_originals `).
 				WithArgs(key[:], digest[:], len(payload)).WillReturnResult(sqlmock.NewResult(0, 1))
-			mock.ExpectExec(`INSERT INTO recording_original_chunks`).
-				WithArgs(key[:], 0, payload[:firstPartSize]).WillReturnResult(sqlmock.NewResult(0, 1))
-			second := mock.ExpectExec(`INSERT INTO recording_original_chunks`).
-				WithArgs(key[:], 1, payload[firstPartSize:])
+			insert := mock.ExpectPrepare(`INSERT INTO recording_original_chunks`)
+			insert.ExpectExec().WithArgs(key[:], 0, payload[:firstPartSize]).WillReturnResult(sqlmock.NewResult(0, 1))
+			second := insert.ExpectExec().WithArgs(key[:], 1, payload[firstPartSize:])
 			if tt.err != nil {
 				second.WillReturnError(tt.err)
 				mock.ExpectRollback()

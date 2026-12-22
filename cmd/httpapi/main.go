@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/IvanSaratov/meeting-assistant/meetings"
+	"github.com/IvanSaratov/meeting-assistant/meetings/speech/gigaam"
 	"github.com/IvanSaratov/meeting-assistant/meetings/storage/postgres"
 	"github.com/IvanSaratov/meeting-assistant/meetings/waveform"
 	"github.com/IvanSaratov/meeting-assistant/meetings/worker/local"
@@ -83,6 +84,12 @@ func run(
 	cfg.recordings.Files, err = newFileStore(db, get)
 	if err != nil {
 		return err
+	}
+	if client, ok := cfg.recordings.Speech.(gigaam.Client); ok {
+		if session := client.NewSession(cfg.recordings.TempDir); session != nil {
+			defer session.Close()
+			cfg.recordings.Speech = session
+		}
 	}
 	app, err := newApplication(db, cfg)
 	if err != nil {

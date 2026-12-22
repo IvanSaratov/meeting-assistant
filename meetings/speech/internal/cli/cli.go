@@ -21,7 +21,7 @@ func Transcribe(ctx context.Context, recording io.Reader, binary string, args ..
 		return "", speech.ErrUnavailable
 	}
 
-	cmd := command(ctx, binary, args...)
+	cmd := Command(ctx, binary, args...)
 	input := &audioInput{src: recording}
 	cmd.Stdin = input
 	var output strings.Builder

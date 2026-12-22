@@ -1,8 +1,9 @@
 #!/bin/sh
+# meeting-assistant: gigaam-worker-v1
 set -eu
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 4 ]; then
-    echo "Использование: $0 <запись|-> [auto|mps|cpu] [модель] [каталог кэша]" >&2
+    echo "Использование: $0 <запись|-|--worker> [auto|mps|cpu] [модель] [каталог кэша]" >&2
     exit 2
 fi
 root=$(CDPATH= cd "$(dirname "$0")" && pwd)
@@ -10,11 +11,18 @@ cache=${4:-"$root/.cache"}
 export HOME="$root" XDG_CACHE_HOME="$cache" TORCH_HOME="$cache/torch"
 test -x "$root/env/bin/python" || exit 3
 
-# Код передаём через -c, чтобы stdin остался доступен FFmpeg.
+# Код передаём через -c, чтобы stdin остался доступен для записи или команд.
 exec "$root/env/bin/python" -IB -c '
 from pathlib import Path
 from subprocess import CalledProcessError
+import json
 import sys
+
+worker = sys.argv[1] == "--worker"
+if worker:
+    # В канал ответов не должны попасть сообщения библиотек при загрузке модели.
+    output = sys.stdout
+    sys.stdout = sys.stderr
 
 try:
     import gigaam
@@ -42,17 +50,27 @@ except Exception as error:
     print(error, file=sys.stderr)
     sys.exit(3)
 
-recording = "pipe:0" if sys.argv[1] == "-" else str(Path(sys.argv[1]).resolve(strict=True))
-try:
-    result = model.transcribe_longform(recording, vad_model_path=vad_path)
-except FileNotFoundError:
-    sys.exit(3)
-except RuntimeError as error:
-    if isinstance(error.__cause__, CalledProcessError):
-        sys.exit(11)
-    raise
+def transcribe(recording):
+    try:
+        result = model.transcribe_longform(recording, vad_model_path=vad_path)
+    except FileNotFoundError:
+        sys.exit(3)
+    except RuntimeError as error:
+        if isinstance(error.__cause__, CalledProcessError):
+            return None
+        raise
+    if isinstance(result, dict):
+        result = result["e2e"]
+    return result.text
 
-if isinstance(result, dict):
-    result = result["e2e"]
-print(result.text)
+if worker:
+    for line in sys.stdin:
+        path = Path(json.loads(line)).resolve(strict=True)
+        print(json.dumps(transcribe(str(path)), ensure_ascii=False), file=output, flush=True)
+else:
+    recording = "pipe:0" if sys.argv[1] == "-" else str(Path(sys.argv[1]).resolve(strict=True))
+    text = transcribe(recording)
+    if text is None:
+        sys.exit(11)
+    print(text)
 ' "$1" "${2:-auto}" "${3:-v4_rnnt}" "${4:-}"

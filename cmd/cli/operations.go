@@ -11,11 +11,15 @@ import (
 )
 
 func (c *client) readText(ctx context.Context, _ int64, path string) error {
-	var text string
+	var text []byte
 	if _, failure := c.request(ctx, "GET", path, &text); failure != nil {
 		return failure
 	}
-	return c.printText(text)
+	if c.json {
+		return c.printText(string(text))
+	}
+	_, err := c.out.Write(text)
+	return err
 }
 
 func (c *client) process(ctx context.Context, id int64, path string) error {

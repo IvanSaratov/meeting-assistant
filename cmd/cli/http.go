@@ -60,12 +60,12 @@ func (c *client) send(req *http.Request, dst any, onError func(*http.Response) *
 	if err != nil {
 		return nil, requestError(err)
 	}
-	if text, ok := dst.(*string); ok {
+	if text, ok := dst.(*[]byte); ok {
 		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if mediaType != "text/plain" || len(body) == 0 || !utf8.Valid(body) {
 			return nil, invalidResponse()
 		}
-		*text = string(body)
+		*text = body
 	} else if json.Unmarshal(body, dst) != nil {
 		return nil, invalidResponse()
 	}
